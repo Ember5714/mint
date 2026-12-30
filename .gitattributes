@@ -1,0 +1,13 @@
+* text=auto
+
+# Shell 脚本必须 LF，否则 Linux 上会报 bad interpreter
+*.sh text eol=lf
+
+# Windows 批处理必须 CRLF
+*.bat text eol=crlf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary

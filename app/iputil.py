@@ -1,0 +1,37 @@
+"""IP 归一化与掩码工具。"""
+import re
+
+_RE_IPV4 = re.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
+_RE_IPV4_PORT = re.compile(r'^\d{1,3}(\.\d{1,3}){3}:\d+$')
+_RE_IPV6_LITERAL = re.compile(r'^[\da-fA-F:]+$')
+_RE_BRACKET = re.compile(r'^\[([^\]]+)\]')
+_RE_MAPPED_FAIL = {
+    'IPv4 mapped prefix': re.compile(r'^::ffff:', re.IGNORECASE),
+}
+_MAP_FIX = re.compile(r'^::ffff:', re.IGNORECASE)
+
+
+def normalize_ip(raw):
+    """把请求方 IP 规整为可存储/比较的形式：剥端口、去 IPv4-mapped 前缀、IPv6 小写。"""
+    if not raw:
+        return ''
+    s = str(raw).strip()
+    s = _MAP_FIX.sub('', s)
+    if s.startswith('['):
+        m = _RE_BRACKET.match(s)
+        return m.group(1).lower() if m else s
+    if _RE_IPV4.match(s):
+        return s
+    if _RE_IPV4_PORT.match(s):
+        return s.rsplit(':', 1)[0]
+    # 裸 IPv6 字面量（末尾的 :1 是地址的一部分，不是端口）
+    if ':' in s and _RE_IPV6_LITERAL.match(s):
+        return s.lower()
+    return s
+
+
+def mask_ip(ip):
+    """把 IPv4 的末两段打码（与旧实现一致）；非 IPv4（如 IPv6）原样返回。"""
+    if not ip:
+        return ''
+    return re.sub(r'^(.*\.).*\..*$', r'\1*.*', ip)

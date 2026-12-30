@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# 运行数据：含真实帖子、IP 与头像，切勿提交
+data/
+*.db
+*.db-wal
+*.db-shm
+backups/
+
+# 本地环境与密钥
+.env
+.env.*
+.deploy-keys/
+*.pem
+*.key
+
+# 打包产物
+*.tar.gz
+*.zip
+
+# 日志
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+Desktop.ini

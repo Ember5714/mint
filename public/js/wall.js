@@ -1,0 +1,441 @@
+'use strict';
+
+(function () {
+  // 所有用户输入均以 textContent 方式注入，杜绝 XSS
+  const el = id => document.getElementById(id);
+  const form = el('postForm');
+  const contentInput = el('postContent');
+  const counter = el('counter');
+  const submitBtn = el('submitBtn');
+  const hint = el('postHint');
+  const list = el('postList');
+  const countEl = el('postsCount');
+  const pagination = el('pagination');
+
+  let currentPage = 1;
+  const pageSize = 20;
+
+  contentInput.addEventListener('input', () => {
+    counter.textContent = `${contentInput.value.length} / 500`;
+  });
+
+  function escapeHtml(s) {
+    const d = document.createElement('div');
+    d.textContent = s == null ? '' : String(s);
+    return d.innerHTML;
+  }
+
+  function timeAgo(ts) {
+    const diff = Date.now() - ts;
+    const m = Math.floor(diff / 60000);
+    if (m < 1) return '刚刚';
+    if (m < 60) return `${m} 分钟前`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} 小时前`;
+    const day = Math.floor(h / 24);
+    if (day < 30) return `${day} 天前`;
+    return new Date(ts).toLocaleDateString('zh-CN');
+  }
+
+  const LONG_THRESHOLD = 150;
+
+  function renderPost(p) {
+    const card = document.createElement('article');
+    card.className = 'post card' + (p.pinned ? ' pinned' : '');
+    const pin = p.pinned ? '<span class="badge badge-pin">顶</span>' : '';
+    let head;
+    if (p.author && p.author.username) {
+      const isSuper = p.author.role === 'super';
+      const badge = `<span class="badge ${isSuper ? 'badge-super' : 'badge-admin'}">${isSuper ? '超管' : '管'}</span>`;
+      const avatar = p.author.avatar
+        ? `<img class="post-avatar post-avatar-img" src="${escapeHtml(p.author.avatar)}" alt="">`
+        : `<span class="post-avatar ${isSuper ? 'post-avatar-super' : 'post-avatar-admin'}">${isSuper ? '超' : '管'}</span>`;
+      head = `
+        <div class="post-head">
+          ${avatar}
+          <span class="post-author">${escapeHtml(p.author.username)}${badge}</span>
+          <span class="post-time">${timeAgo(p.createdAt)}</span>
+          ${pin}
+        </div>`;
+    } else {
+      head = `
+        <div class="post-head">
+          <span class="post-avatar">匿</span>
+          <span class="post-time">${timeAgo(p.createdAt)}</span>
+          ${pin}
+        </div>`;
+    }
+
+    const safe = escapeHtml(p.content);
+    if (p.content.length > LONG_THRESHOLD) {
+      card.innerHTML = `${head}<p class="post-content clamp-text">${safe}</p>`;
+      // 仅当内容确实被截断到多行时才需要折叠按钮
+      const el = card.querySelector('.post-content');
+      if (el.scrollHeight > el.clientHeight + 1) {
+        const wrap = document.createElement('div');
+        wrap.className = 'clamp-wrap collapsed';
+        el.replaceWith(wrap);
+        wrap.appendChild(el);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'clamp-btn';
+        btn.textContent = '展开全文 ▾';
+        wrap.appendChild(btn);
+        btn.addEventListener('click', () => {
+          const collapsed = wrap.classList.toggle('collapsed');
+          btn.textContent = collapsed ? '展开全文 ▾' : '收起 ▴';
+        });
+      } else {
+        el.classList.remove('clamp-text');
+      }
+    } else {
+      card.innerHTML = `${head}<p class="post-content">${safe}</p>`;
+    }
+
+    // 工具栏：评论 / 举报
+    const toolbar = document.createElement('div');
+    toolbar.className = 'post-toolbar';
+    const commentBtn = document.createElement('button');
+    commentBtn.type = 'button';
+    commentBtn.className = 'post-action';
+    commentBtn.textContent = `评论 ${p.commentCount || 0}`;
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'post-action post-action-report';
+    reportBtn.textContent = '举报';
+    toolbar.appendChild(commentBtn);
+    toolbar.appendChild(reportBtn);
+    card.appendChild(toolbar);
+
+    const commentsBox = document.createElement('div');
+    commentsBox.className = 'comments-box';
+    commentsBox.style.display = 'none';
+    card.appendChild(commentsBox);
+
+    commentBtn.addEventListener('click', () => toggleComments(p.id, commentBtn, commentsBox));
+    reportBtn.addEventListener('click', () => openReport(p.id));
+
+    return card;
+  }
+
+  async function toggleComments(postId, commentBtn, box) {
+    if (box.style.display === 'none') {
+      box.style.display = '';
+      await renderComments(postId, commentBtn, box);
+    } else {
+      box.style.display = 'none';
+    }
+  }
+
+  async function renderComments(postId, commentBtn, box) {
+    box.innerHTML = '<p class="comment-empty">加载中…</p>';
+    try {
+      const res = await fetch(`/api/posts/${postId}/comments`);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.message || '加载失败');
+      box.innerHTML = '';
+      const list = document.createElement('div');
+      list.className = 'comment-list';
+      if (!data.comments.length) {
+        list.innerHTML = '<p class="comment-empty">还没有评论，来抢沙发～</p>';
+      } else {
+        data.comments.forEach(c => {
+          const item = document.createElement('div');
+          item.className = 'comment';
+          const content = document.createElement('p');
+          content.className = 'comment-content';
+          content.textContent = c.content;
+          const time = document.createElement('span');
+          time.className = 'comment-time';
+          time.textContent = timeAgo(c.createdAt);
+          item.appendChild(content);
+          item.appendChild(time);
+          list.appendChild(item);
+        });
+      }
+      box.appendChild(list);
+
+      const form = document.createElement('form');
+      form.className = 'comment-form';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = 500;
+      input.placeholder = '写下你的评论…';
+      const send = document.createElement('button');
+      send.type = 'submit';
+      send.className = 'btn btn-sm btn-primary';
+      send.textContent = '发送';
+      form.appendChild(input);
+      form.appendChild(send);
+      const hint = document.createElement('span');
+      hint.className = 'comment-hint';
+      box.appendChild(form);
+      box.appendChild(hint);
+
+      let cooldown = null;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const content = input.value.trim();
+        if (!content) { hint.textContent = '评论不能为空'; return; }
+        send.disabled = true;
+        try {
+          const r = await fetch(`/api/posts/${postId}/comments`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content })
+          });
+          const d = await r.json();
+          if (!d.ok) {
+            hint.textContent = d.message || '评论失败';
+            if (d.retryAfterMs) {
+              if (cooldown) clearTimeout(cooldown);
+              cooldown = setTimeout(() => {
+                send.disabled = false;
+                hint.textContent = '';
+              }, d.retryAfterMs);
+            } else {
+              send.disabled = false;
+            }
+            return;
+          }
+          input.value = '';
+          hint.textContent = '';
+          send.disabled = false;
+          await renderComments(postId, commentBtn, box);
+          commentBtn.textContent = `评论 ${data.comments.length + 1}`;
+        } catch (err) {
+          hint.textContent = '网络错误，请重试';
+          send.disabled = false;
+        }
+      });
+    } catch (e) {
+      box.innerHTML = `<p class="comment-empty">加载失败：${escapeHtml(e.message)}</p>`;
+    }
+  }
+
+  // ---------- 举报 ----------
+  const reportMask = el('reportMask');
+  const reportReason = el('reportReason');
+  const reportHint = el('reportHint');
+  const reportSubmit = el('reportSubmit');
+  let reportTargetId = null;
+
+  function openReport(postId) {
+    reportTargetId = postId;
+    reportReason.value = '';
+    reportHint.textContent = '';
+    reportSubmit.disabled = false;
+    reportMask.style.display = '';
+  }
+
+  el('reportCancel').addEventListener('click', () => {
+    reportMask.style.display = 'none';
+    reportTargetId = null;
+  });
+  reportMask.addEventListener('click', (e) => {
+    if (e.target === reportMask) {
+      reportMask.style.display = 'none';
+      reportTargetId = null;
+    }
+  });
+  reportSubmit.addEventListener('click', async () => {
+    if (!reportTargetId) return;
+    reportSubmit.disabled = true;
+    try {
+      const res = await fetch(`/api/posts/${reportTargetId}/report`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: reportReason.value.trim() })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        reportHint.textContent = '举报成功，管理员会尽快处理';
+        reportHint.classList.add('ok');
+        setTimeout(() => {
+          reportMask.style.display = 'none';
+          reportTargetId = null;
+          reportHint.textContent = '';
+          reportHint.classList.remove('ok');
+        }, 1500);
+      } else {
+        reportHint.textContent = data.message || '举报失败';
+        reportSubmit.disabled = false;
+      }
+    } catch (err) {
+      reportHint.textContent = '网络错误，请重试';
+      reportSubmit.disabled = false;
+    }
+  });
+
+  async function loadPosts(page) {
+    currentPage = page;
+    list.innerHTML = '';
+    try {
+      const res = await fetch(`/api/posts?page=${page}&pageSize=${pageSize}`);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.message || '加载失败');
+      countEl.textContent = `共 ${data.total} 条`;
+      if (!data.rows.length) {
+        list.innerHTML = '<p class="empty">这里还空空的，快来写下第一条留言吧～</p>';
+        pagination.innerHTML = '';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      data.rows.forEach(p => frag.appendChild(renderPost(p)));
+      list.appendChild(frag);
+      renderPagination(data);
+    } catch (e) {
+      list.innerHTML = `<p class="empty">加载失败：${escapeHtml(e.message)}</p>`;
+    }
+  }
+
+  function renderPagination(data) {
+    pagination.innerHTML = '';
+    if (data.totalPages <= 1) return;
+    const prevBtn = document.createElement('button');
+    prevBtn.className = 'page-btn' + (currentPage <= 1 ? ' disabled' : '');
+    prevBtn.textContent = '上一页';
+    prevBtn.disabled = currentPage <= 1;
+    prevBtn.addEventListener('click', () => loadPosts(currentPage - 1));
+    pagination.appendChild(prevBtn);
+
+    const span = document.createElement('span');
+    span.className = 'page-info';
+    span.textContent = `${currentPage} / ${data.totalPages}`;
+    pagination.appendChild(span);
+
+    const nextBtn = document.createElement('button');
+    nextBtn.className = 'page-btn' + (currentPage >= data.totalPages ? ' disabled' : '');
+    nextBtn.textContent = '下一页';
+    nextBtn.disabled = currentPage >= data.totalPages;
+    nextBtn.addEventListener('click', () => loadPosts(currentPage + 1));
+    pagination.appendChild(nextBtn);
+  }
+
+  // ---------- 用户协议（每次投稿前都必须完整阅读） ----------
+  const agreeMask = el('agreeMask');
+  const agreeBody = el('agreeBody');
+  const agreeBtn = el('agreeBtn');
+  let agreedForSubmit = false;
+  let pendingSubmit = false;
+
+  function armAgreeButton() {
+    agreeBtn.disabled = false;
+    agreeBtn.textContent = '我已阅读并同意';
+  }
+
+  function openAgree(pending) {
+    pendingSubmit = !!pending;
+    agreeMask.style.display = '';
+    agreeBtn.disabled = true;
+    agreeBtn.textContent = '请阅读至底部';
+    agreeBody.scrollTop = 0;
+    // 内容未溢出时（大屏）直接允许同意，避免无法激活
+    requestAnimationFrame(() => {
+      if (agreeBody.scrollHeight <= agreeBody.clientHeight + 4) armAgreeButton();
+    });
+  }
+
+  function closeAgree() {
+    agreeMask.style.display = 'none';
+  }
+
+  el('openAgree').addEventListener('click', (e) => {
+    e.preventDefault();
+    openAgree(false);
+  });
+
+  agreeBody.addEventListener('scroll', () => {
+    if (!agreeBtn.disabled) return;
+    if (agreeBody.scrollTop + agreeBody.clientHeight >= agreeBody.scrollHeight - 12) {
+      armAgreeButton();
+    }
+  });
+
+  agreeBtn.addEventListener('click', () => {
+    if (agreeBtn.disabled) return;
+    // 只有从「投稿」触发的弹窗才视为投稿授权；单纯查看协议不授权
+    const shouldSubmit = pendingSubmit;
+    pendingSubmit = false;
+    closeAgree();
+    if (shouldSubmit) {
+      agreedForSubmit = true;
+      doSubmit();
+    }
+  });
+
+  agreeMask.addEventListener('click', (e) => {
+    if (e.target === agreeMask) {
+      closeAgree();
+      pendingSubmit = false;
+    }
+  });
+
+  let cooldownTimer = null;
+  function lockSubmit(retryAfterMs) {
+    submitBtn.disabled = true;
+    submitBtn.classList.add('loading');
+    hint.textContent = '请稍候……';
+    if (cooldownTimer) clearTimeout(cooldownTimer);
+    cooldownTimer = setTimeout(() => {
+      submitBtn.disabled = false;
+      submitBtn.classList.remove('loading');
+      hint.textContent = '';
+    }, retryAfterMs || 1000);
+  }
+
+  async function doSubmit() {
+    try {
+      const content = contentInput.value.trim();
+      if (!content) {
+        hint.textContent = '内容不能为空';
+        return;
+      }
+      submitBtn.disabled = true;
+      const res = await fetch('/api/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, agreed: true })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        hint.textContent = data.message || '发布失败';
+        if (data.retryAfterMs) lockSubmit(data.retryAfterMs);
+        else submitBtn.disabled = false;
+        return;
+      }
+      hint.textContent = data.message || '发布成功';
+      hint.classList.add('ok');
+      contentInput.value = '';
+      counter.textContent = '0 / 500';
+      loadPosts(1);
+      setTimeout(() => {
+        hint.classList.remove('ok');
+        hint.textContent = '';
+        submitBtn.disabled = false;
+      }, 2000);
+    } catch (err) {
+      hint.textContent = '网络错误，请重试';
+      submitBtn.disabled = false;
+    } finally {
+      // 每次投稿结束都重置，下次投稿必须重新阅读协议
+      agreedForSubmit = false;
+    }
+  }
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const content = contentInput.value.trim();
+    if (!content) {
+      hint.textContent = '内容不能为空';
+      return;
+    }
+    if (!agreedForSubmit) {
+      openAgree(true);
+      return;
+    }
+    doSubmit();
+  });
+
+  loadPosts(1);
+})();

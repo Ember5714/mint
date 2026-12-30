@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>匿名留言</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="wall-page">
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>校园墙</h1>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h2>匿名说说</h2>
+      <p>写下想说的话。同 IP 受发帖频率限制，请文明发言。</p>
+      <p style="color : red ; font-size : 40px;">不要将本站点传播至外部！！！</p>
+    </section>
+
+    <section class="composer card">
+      <form id="postForm">
+        <label class="field">
+          <span class="field-label" id="contentLabel">内容</span>
+          <textarea id="postContent" maxlength="500" rows="4" placeholder="今天想聊点什么……"></textarea>
+          <span class="counter" id="counter">0 / 500</span>
+        </label>
+        <div class="composer-actions">
+          <button type="submit" class="btn btn-primary" id="submitBtn">投稿</button>
+          <span class="hint" id="postHint"></span>
+        </div>
+        <p class="agree-tip">投稿即表示你已阅读并同意 <a href="#" id="openAgree">《校园墙用户协议》</a></p>
+      </form>
+    </section>
+
+    <section class="posts">
+      <div class="posts-head">
+        <h3>留言</h3>
+        <span class="posts-count" id="postsCount"></span>
+      </div>
+      <div id="postList" class="post-list">
+        <p class="empty">加载中……</p>
+      </div>
+      <div class="pagination" id="pagination"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <span>基于mint</author:Ember5714></span>
+    </div>
+  </footer>
+
+  <div class="modal-mask" id="reportMask" style="display:none">
+    <div class="modal">
+      <h3 class="modal-title">举报帖子</h3>
+      <p class="modal-sub">如内容违规请填写理由，便于管理员处理。</p>
+      <textarea id="reportReason" class="modal-textarea" maxlength="200" rows="3" placeholder="举报理由（选填）"></textarea>
+      <span class="modal-hint" id="reportHint"></span>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="reportCancel">取消</button>
+        <button type="button" class="btn btn-danger" id="reportSubmit">提交</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-mask" id="agreeMask" style="display:none">
+    <div class="modal modal-agree">
+      <h3 class="modal-title">校园墙用户协议</h3>
+      <p class="modal-sub">请向下滚动阅读完整协议，读到底部后即可点击“同意”继续投稿。</p>
+      <div class="agree-body" id="agreeBody">
+        <p>欢迎使用校园墙（以下简称“本服务”）。在匿名投稿前，请你完整阅读本协议。你点击“同意”并成功投稿，即表示你已阅读、理解并接受本协议全部条款。</p>
+        <h4>一、服务说明</h4>
+        <p>本服务是面向校园用户的匿名留言墙，提供匿名投稿、评论与举报功能。本服务不要求实名注册，投稿内容默认以匿名形式展示。</p>
+        <h4>二、匿名投稿规则</h4>
+        <p>1. 你应对所发布内容的真实性、合法性负责。</p>
+        <p>2. 禁止利用匿名功能发布违法违规、侵犯他人合法权益的信息。</p>
+        <p>3. 同一网络地址（IP）存在投稿频率限制，请勿刷屏或恶意占用资源。</p>
+        <p>4. 管理员有权对违规内容进行隐藏、删除，并对违规网络地址采取限制措施。</p>
+        <h4>三、禁止发布的内容</h4>
+        <p>你不得发布含有下列内容的信息：</p>
+        <p>1. 违反国家法律法规的内容；</p>
+        <p>2. 侮辱、诽谤、威胁、骚扰他人，或泄露他人隐私（姓名、学号、联系方式、住址、照片等）；</p>
+        <p>3. 色情、暴力、血腥、赌博、毒品等不良信息；</p>
+        <p>4. 商业广告、刷单、诈骗、传销及导流信息；</p>
+        <p>5. 侵犯他人知识产权的内容；</p>
+        <p>6. 其他违反公序良俗或干扰本服务正常运营的内容。</p>
+        <h4>四、评论规范</h4>
+        <p>评论同样适用本协议关于内容规范的全部约定。你应对自己发表的评论负责。</p>
+        <h4>五、举报与处理</h4>
+        <p>你可以对违规内容进行举报。管理员将根据举报进行核实，并有权对违规内容作出隐藏、删除等处理。</p>
+        <h4>六、IP 记录与隐私</h4>
+        <p>1. 为保障服务安全与内容治理，本服务会记录投稿、评论、举报时的网络地址（IP），用于频率限制、违规追溯与封禁。</p>
+        <p>2. 匿名投稿不会在页面公开展示你的身份信息；网络地址仅在管理后台以打码形式供管理员用于治理。</p>
+        <p>3. 请勿在投稿内容中主动填写个人敏感信息。</p>
+        <h4>七、知识产权</h4>
+        <p>你保证对发布内容拥有合法权利。你授予本服务在运营范围内展示、存储该内容的非独占许可。</p>
+        <h4>八、免责声明</h4>
+        <p>1. 用户发布的内容仅代表其个人观点，不代表本服务立场。</p>
+        <p>2. 因用户违反本协议或法律法规产生的责任由用户自行承担。</p>
+        <p>3. 本服务有权在必要时中断或调整服务，因不可抗力或系统维护造成的影响，本服务不承担责任。</p>
+        <h4>九、协议变更</h4>
+        <p>本服务可根据运营需要修订本协议，修订后在本页面公布。你继续使用本服务即视为接受修订后的协议。</p>
+        <h4>十、其他</h4>
+        <p>本协议的解释权归本服务运营方所有。如你对本协议有异议，请停止使用本服务。</p>
+        <p class="agree-end">—— 协议全文结束 ——</p>
+      </div>
+      <div class="agree-foot">
+        <a class="btn btn-ghost" href="/agreement.pdf" target="_blank" rel="noopener">下载 PDF</a>
+        <button type="button" class="btn btn-primary" id="agreeBtn" disabled>请阅读至底部</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/wall.js"></script>
+</body>
+</html>

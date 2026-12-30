@@ -1,0 +1,223 @@
+import base64
+import json
+import os
+import sys
+import tempfile
+
+# 用临时目录隔离数据库与头像，避免污染真实数据；同时支持从任意目录运行
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+_TMP = tempfile.mkdtemp(prefix='campus-wall-test-')
+os.environ['DB_FILE'] = os.path.join(_TMP, 'test.db')
+os.environ['AVATAR_DIR'] = os.path.join(_TMP, 'avatars')
+# 关键配置已改为 fail-closed：测试显式提供开发值
+os.environ.setdefault('ADMIN_PASSWORD', 'admin123')
+os.environ.setdefault('SESSION_SECRET', 'test-only-session-secret')
+
+from app import create_app
+
+app = create_app()
+c = app.test_client()
+PASS = []
+FAIL = []
+
+
+def check(name, cond, extra=''):
+    (PASS if cond else FAIL).append(name)
+    print(('  OK  ' if cond else '  FAIL') + f' {name}' + (f'   {extra}' if extra and not cond else ''))
+
+
+def body(resp):
+    try:
+        return resp.get_json()
+    except Exception:
+        return None
+
+
+def hdr(resp):
+    return dict(resp.headers)
+
+
+# 1. 前台匿名发帖（应 201，成功后立即第二次应被限流 429）
+r0 = c.post('/api/posts', json={'content': '未同意协议'})
+check('未同意协议 400', r0.status_code == 400 and '协议' in body(r0)['message'],
+      json.dumps(body(r0), ensure_ascii=False))
+r = c.post('/api/posts', json={'content': '你好，匿名测试帖', 'agreed': True})
+d = body(r)
+check('匿名发帖 201', r.status_code == 201 and d.get('ok') is True and d['post']['content'] == '你好，匿名测试帖', json.dumps(d, ensure_ascii=False))
+r2 = c.post('/api/posts', json={'content': '第二条，应被限流', 'agreed': True})
+check('限流 429', r2.status_code == 429 and '发得太快' in body(r2)['message'], json.dumps(body(r2), ensure_ascii=False))
+
+# 2. 前台列表
+r = c.get('/api/posts?page=1&pageSize=5')
+d = body(r)
+check('前台列表', r.status_code == 200 and d['ok'] and isinstance(d['rows'], list) and 'createdText' in d['rows'][0])
+check('前台帖子不含 ip', 'ip' not in d['rows'][0])
+
+# 3. 静态首页
+r = c.get('/')
+check('首页 200', r.status_code == 200 and len(r.data) > 0)
+r = c.get('/admin.html')
+check('admin.html', r.status_code == 200)
+
+# 4. 未登录访问管理接口 -> 401
+r = c.get('/api/admin/posts')
+check('未登录 401', r.status_code == 401)
+
+# 5. 登录（复用现有 bcrypt 库）
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123'})
+d = body(r)
+check('登录 admin', r.status_code == 200 and d['ok'] and d['role'] == 'super')
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'})
+check('错误密码 401', r.status_code == 401)
+
+# 6. me
+r = c.get('/api/admin/me')
+d = body(r)
+check('me', d['ok'] and d['username'] == 'admin' and d['isSuper'] is True)
+
+# 7. 实名投稿
+r = c.post('/api/admin/post', json={'content': '管理员实名帖'})
+d = body(r)
+check('实名投稿 201', r.status_code == 201 and d['post']['author']['username'] == 'admin' and d['post']['author']['role'] == 'super')
+
+# 8. 管理帖列表：检查 ipMasked / createdText 存在（修复了旧版 IP 丢失 bug）
+r = c.get('/api/admin/posts?page=1&pageSize=20&status=all')
+d = body(r)
+real = next((p for p in d['rows'] if p.get('author')), None)
+anon = next((p for p in d['rows'] if not p.get('author')), None)
+check('管理帖列表含 ipMasked', all('ipMasked' in p and 'createdText' in p for p in d['rows']))
+check('实名帖 author', real is not None and real['author']['username'] == 'admin')
+
+# 9. 批量操作：找一张帖子，批量转 pending，再恢复 approved
+pid = d['rows'][0]['id']
+r = c.post('/api/admin/posts/batch', json={'op': 'pending', 'ids': [pid]})
+check('批量转待审核', r.status_code == 200 and body(r)['count'] == 1)
+r = c.post('/api/admin/posts/batch', json={'op': 'approve', 'ids': [pid]})
+check('批量通过', r.status_code == 200 and body(r)['count'] == 1)
+r = c.post('/api/admin/posts/batch', json={'op': 'delete', 'ids': ['nonexistent']})
+check('批量删除不存在', r.status_code == 200 and body(r)['count'] == 0)
+
+# 10. 单条 PATCH / DELETE
+r = c.patch(f'/api/admin/posts/{pid}', json={'status': 'hidden'})
+check('PATCH hidden', r.status_code == 200 and body(r)['post']['status'] == 'hidden')
+r = c.patch(f'/api/admin/posts/{pid}', json={'status': 'approved'})
+check('PATCH approved', r.status_code == 200)
+r = c.delete(f'/api/admin/posts/{pid}')
+check('DELETE 帖子', r.status_code == 200)
+r = c.patch('/api/admin/posts/nope', json={'status': 'approved'})
+check('PATCH 不存在 404', r.status_code == 404)
+
+# 11. IP 封禁 / 解除 / 批量
+r = c.post('/api/admin/ips/block', json={'ip': '203.0.113.9'})
+check('封禁 IP', r.status_code == 200 and body(r)['ok'])
+r = c.get('/api/admin/ips')
+check('IP 列表含打码', any(i['ip'] == '203.0.113.9' and i['ipMasked'] == '203.0.*.*' for i in body(r)['ips']), json.dumps(body(r), ensure_ascii=False))
+# 被封禁 IP 发帖被拒
+c2 = app.test_client()
+r = c2.post('/api/posts', json={'content': '来自被封IP', 'agreed': True}, environ_overrides={'REMOTE_ADDR': '203.0.113.9'})
+check('被封IP发帖被拒', r.status_code == 429)
+
+# 12. 批量解除（计数=去重后 IP 数量，与旧实现一致）
+r = c.post('/api/admin/ips/batch-unblock', json={'ips': ['203.0.113.9', '::1']})
+check('批量解封', r.status_code == 200 and body(r)['count'] == 2)
+
+# 13. 统计
+r = c.get('/api/admin/stats')
+d = body(r)
+check('统计字段', all(k in d['stats'] for k in ('totalPosts', 'pending', 'hidden', 'approved', 'todayPosts', 'blockedIps')))
+
+# 14. 账号管理：添加/删除普通管理员
+r = c.post('/api/admin/users', json={'username': 'op1', 'password': 'pass123'})
+check('新增管理员 201', r.status_code == 201 and body(r)['user']['role'] == 'admin')
+# 新管理员登录
+c3 = app.test_client()
+r = c3.post('/api/admin/login', json={'username': 'op1', 'password': 'pass123'})
+check('新管理员登录', r.status_code == 200)
+# 普通管理员访问 users -> 403
+r = c3.get('/api/admin/users')
+check('普通管理员 users 403', r.status_code == 403)
+# 超管删除
+r = c.delete('/api/admin/users/op1')
+check('删除管理员', r.status_code == 200)
+r = c.delete('/api/admin/users/admin')
+check('不能删除超管', r.status_code == 400)
+
+# 15. 改密码
+r = c.post('/api/admin/password', json={'oldPassword': 'wrong', 'newPassword': 'newpass1'})
+check('旧密码错误', r.status_code == 400)
+r = c.post('/api/admin/password', json={'oldPassword': 'admin123', 'newPassword': 'newpass1'})
+check('改密码成功', r.status_code == 200)
+c.post('/api/admin/password', json={'oldPassword': 'newpass1', 'newPassword': 'admin123'})  # 还原
+
+# 16. 头像上传
+png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+data_url = 'data:image/png;base64,' + base64.b64encode(png).decode()
+r = c.post('/api/admin/avatar', json={'dataUrl': data_url})
+d = body(r)
+check('头像上传', r.status_code == 200 and d['ok'] and d['avatar'].startswith('/avatars/'), json.dumps(d, ensure_ascii=False))
+if d.get('ok'):
+    av = c.get(d['avatar'])
+    check('头像可访问', av.status_code == 200)
+
+# 17. 非法 JSON -> 400
+r = c.post('/api/posts', data='{bad json', content_type='application/json')
+check('非法 JSON 400', r.status_code == 400 and 'JSON' in body(r)['message'])
+
+# 18. 未知 /api -> 404 JSON
+r = c.get('/api/unknown-path')
+check('未知 /api 404 JSON', r.status_code == 404 and body(r)['ok'] is False)
+
+# 19. 置顶（需登录）
+p1 = c.post('/api/admin/post', json={'content': '置顶测试A'}).get_json()['post']
+p2 = c.post('/api/admin/post', json={'content': '置顶测试B'}).get_json()['post']
+r = c.patch(f"/api/admin/posts/{p1['id']}/pin", json={'pinned': True})
+chk = body(r)
+check('置顶成功', r.status_code == 200 and chk['ok'] and chk['pinned'] is True and chk['post']['pinned'] is True, json.dumps(chk, ensure_ascii=False))
+r = c.get('/api/posts?page=1&pageSize=10')
+rows = body(r)['rows']
+check('置顶帖排在最前', rows and rows[0]['id'] == p1['id'] and rows[0]['pinned'] is True)
+r = c.get('/api/admin/posts?page=1&pageSize=50&status=all')
+rp1 = next((x for x in body(r)['rows'] if x['id'] == p1['id']), None)
+check('管理列表反映 pinned', rp1 is not None and rp1['pinned'] is True)
+r = c.patch(f"/api/admin/posts/{p1['id']}/pin", json={'pinned': False})
+check('取消置顶', r.status_code == 200 and body(r)['pinned'] is False)
+r = c.patch('/api/admin/posts/nope/pin', json={'pinned': True})
+check('置顶不存在 404', r.status_code == 404)
+
+# 99. 登出后 401
+r = c.post('/api/admin/logout')
+r = c.get('/api/admin/me')
+check('登出后 401', r.status_code == 401)
+
+# 100. 登录防爆破：连续失败达阈值后锁定该 IP
+from app import rate_limit as _rl
+_rl.login_limiter.reset('10.0.0.9')
+codes = []
+for _ in range(6):
+    r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+               environ_base={'REMOTE_ADDR': '10.0.0.9'})
+    codes.append(r.status_code)
+check('登录失败 5 次后锁定 429', codes[:5] == [401] * 5 and codes[5] == 429, str(codes))
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123'},
+           environ_base={'REMOTE_ADDR': '10.0.0.9'})
+check('锁定期间正确口令也被拒 429', r.status_code == 429, str(r.status_code))
+_rl.login_limiter.reset('10.0.0.9')
+
+# 101. 直连后端时伪造 X-Forwarded-For 不被采信（限流按真实对端 IP 计）
+_rl.login_limiter.reset('10.0.0.7')
+for i in range(5):
+    c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+           environ_base={'REMOTE_ADDR': '10.0.0.7'},
+           headers={'X-Forwarded-For': f'1.1.1.{i}'})
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+           environ_base={'REMOTE_ADDR': '10.0.0.7'},
+           headers={'X-Forwarded-For': '1.1.1.99'})
+check('伪造 XFF 无法绕过限流', r.status_code == 429, str(r.status_code))
+_rl.login_limiter.reset('10.0.0.7')
+
+print()
+print(f'===== 结果: {len(PASS)} 通过 / {len(FAIL)} 失败 =====')
+if FAIL:
+    print('失败项:', FAIL)
+    raise SystemExit(1)
