@@ -4,7 +4,7 @@ import os
 from datetime import timedelta
 from logging.handlers import RotatingFileHandler
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, session
 
 from . import db as database
 from .config import config, PUBLIC_DIR
@@ -29,6 +29,8 @@ def create_app() -> Flask:
     app.teardown_appcontext(database.close_db)
 
     _install_security_headers(app)
+    _install_csrf_guard(app)
+    _install_audit(app)
     _install_error_handlers(app)
     _install_routes(app)
 
@@ -79,6 +81,54 @@ def _install_security_headers(app):
             "default-src 'self'; img-src 'self' data:; "
             "style-src 'self' 'unsafe-inline'; script-src 'self'"
         )
+        response.headers['Permissions-Policy'] = (
+            'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
+        response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
+        response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+        return response
+
+
+def _install_csrf_guard(app):
+    """写接口校验 Origin：跨站来源直接拒绝（SameSite 之外的第二道防线）。"""
+    from urllib.parse import urlsplit
+
+    def _netloc(value):
+        parsed = urlsplit(value)
+        return (parsed.netloc or value).strip().lower()
+
+    @app.before_request
+    def check_origin():
+        if request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return None
+        if not request.path.startswith('/api/'):
+            return None
+        origin = request.headers.get('Origin')
+        if not origin:
+            return None
+        allowed = {request.host.lower()}
+        allowed.update(_netloc(o) for o in config.allowed_origins)
+        if _netloc(origin) not in allowed:
+            return jsonify({'ok': False, 'message': '非法请求来源'}), 403
+        return None
+
+
+def _install_audit(app):
+    """后台写操作留痕：谁、从哪个 IP、对哪个接口、结果如何。"""
+    from .util import get_client_ip
+
+    @app.after_request
+    def audit_admin_write(response):
+        if request.method not in ('POST', 'PATCH', 'PUT', 'DELETE'):
+            return response
+        if not request.path.startswith('/api/admin/'):
+            return response
+        admin = session.get('admin')
+        actor = admin.get('username') if isinstance(admin, dict) else None
+        if not actor:
+            return response
+        app.logger.info('AUDIT admin_write actor=%s ip=%s method=%s path=%s status=%s',
+                        actor, get_client_ip() or '-', request.method,
+                        request.path, response.status_code)
         return response
 
 

@@ -75,8 +75,19 @@ class Config:
 
     # 后台登录防爆破：窗口内失败次数达到阈值后锁定该 IP
     login_max_failures = _int_env('LOGIN_MAX_FAILURES', 5)
+    # 同一账号在窗口内的失败上限（防止轮换 IP 爆破单一账号）
+    login_user_max_failures = _int_env('LOGIN_USER_MAX_FAILURES', 20)
     login_window_seconds = _int_env('LOGIN_WINDOW_SECONDS', 600)
     login_block_seconds = _int_env('LOGIN_BLOCK_SECONDS', 900)
+
+    # 后台写接口按管理员账号限流（次/分钟）
+    admin_write_per_minute = _int_env('ADMIN_WRITE_PER_MINUTE', 120)
+
+    # 额外信任的请求来源（逗号分隔；默认只信任 Host 头，通常无需配置）
+    allowed_origins = [o.strip() for o in os.getenv('ALLOWED_ORIGINS', '').split(',') if o.strip()]
+
+    # 内存限流字典跟踪的 IP 上限，超出后淘汰最旧条目，避免内存无界增长
+    max_tracked_ips = _int_env('MAX_TRACKED_IPS', 20000)
 
     # 帖子内容限制
     content_max_len = 500

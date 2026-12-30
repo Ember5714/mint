@@ -1,13 +1,11 @@
-"""IP 归一化与掩码工具。"""
+"""IP 归一化、严格校验与掩码工具。"""
+import ipaddress
 import re
 
 _RE_IPV4 = re.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
 _RE_IPV4_PORT = re.compile(r'^\d{1,3}(\.\d{1,3}){3}:\d+$')
 _RE_IPV6_LITERAL = re.compile(r'^[\da-fA-F:]+$')
 _RE_BRACKET = re.compile(r'^\[([^\]]+)\]')
-_RE_MAPPED_FAIL = {
-    'IPv4 mapped prefix': re.compile(r'^::ffff:', re.IGNORECASE),
-}
 _MAP_FIX = re.compile(r'^::ffff:', re.IGNORECASE)
 
 
@@ -28,6 +26,22 @@ def normalize_ip(raw):
     if ':' in s and _RE_IPV6_LITERAL.match(s):
         return s.lower()
     return s
+
+
+def valid_ip(raw):
+    """严格校验并返回规范化 IP；非法输入返回空串。
+
+    normalize_ip 对无法识别的字符串会原样返回，若直接入库会让任意文本
+    进入 IP 字段（前端按属性渲染时会变成注入点），因此所有"接收 IP"的入口
+    都必须走这里。
+    """
+    s = normalize_ip(raw)
+    if not s:
+        return ''
+    try:
+        return str(ipaddress.ip_address(s))
+    except ValueError:
+        return ''
 
 
 def mask_ip(ip):

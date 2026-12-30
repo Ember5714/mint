@@ -15,6 +15,8 @@
     d.textContent = s == null ? '' : String(s);
     return d.innerHTML;
   };
+  // 属性上下文专用：esc() 不转义引号，直接拼进属性会被闭合逃逸
+  const escAttr = s => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   async function api(url, method, body) {
     try {
@@ -219,7 +221,7 @@
       <div class="admin-actions">
         ${actionHtml}
         <button class="btn btn-sm ${p.pinned ? 'btn-pin-on' : ''}" data-action="pin" data-id="${p.id}" data-pinned="${p.pinned ? 1 : 0}">${p.pinned ? '取消置顶' : '置顶'}</button>
-        <button class="btn btn-sm btn-danger" data-action="block" data-id="${p.id}" data-ip="${esc(p.ip)}">封禁此 IP</button>
+        <button class="btn btn-sm btn-danger" data-action="block" data-id="${p.id}" data-ip="${escAttr(p.ip)}">封禁此 IP</button>
         <button class="btn btn-sm btn-danger" data-action="del" data-id="${p.id}">删除</button>
       </div>
     `;
@@ -356,11 +358,11 @@
       rowEl.innerHTML = `
         <div class="ip-select-cell">
           <label class="sel-col" title="选择该 IP">
-            <input type="checkbox" class="sel-check-ip" data-ip="${esc(item.ip)}" />
+            <input type="checkbox" class="sel-check-ip" data-ip="${escAttr(item.ip)}" />
           </label>
           <span class="admin-ip">${esc(item.ip)}</span>
         </div>
-        <button class="btn btn-sm" data-unblock="${esc(item.ip)}">解除封禁</button>
+        <button class="btn btn-sm" data-unblock="${escAttr(item.ip)}">解除封禁</button>
       `;
       const ck = rowEl.querySelector('.sel-check-ip');
       ck.addEventListener('change', () => {
@@ -633,7 +635,7 @@
           <span>${esc(u.username)}</span>
           <span class="badge ${u.role === 'super' ? 'badge-super' : 'badge-admin'}">${u.role === 'super' ? '超管' : '管'}</span>
         </div>
-        ${canDel ? `<button class="btn btn-sm btn-danger" data-del="${esc(u.username)}">删除</button>` : ''}
+        ${canDel ? `<button class="btn btn-sm btn-danger" data-del="${escAttr(u.username)}">删除</button>` : ''}
       `;
       if (canDel) {
         div.querySelector('[data-del]').addEventListener('click', async () => {

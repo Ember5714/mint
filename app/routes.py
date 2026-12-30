@@ -2,35 +2,97 @@
 import base64
 import os
 import re
-import time
+import uuid
 from functools import wraps
 
-from flask import Blueprint, jsonify, request, session, send_from_directory
+from flask import Blueprint, current_app, g, jsonify, request, session, send_from_directory
 
 from . import admin_store as admins
 from . import rate_limit as limiter
 from . import store
 from .config import config, PUBLIC_DIR
-from .iputil import mask_ip, normalize_ip
-from .util import format_date, get_body, get_client_ip
+from .iputil import mask_ip, valid_ip
+from .util import format_date, get_body, get_client_ip, int_arg
 
 bp = Blueprint('api', __name__)
 
 _DATA_URL_RE = re.compile(r'^data:image/(png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=]+)$')
 
+_IMAGE_MAGIC = (
+    (b'\x89PNG\r\n\x1a\n', 'png'),
+    (b'\xff\xd8\xff', 'jpg'),
+    (b'GIF87a', 'gif'),
+    (b'GIF89a', 'gif'),
+)
+
+
+def _sniff_image(buf):
+    """按文件头判断真实格式，避免只信任 data URL 里声明的 MIME。"""
+    for magic, ext in _IMAGE_MAGIC:
+        if buf.startswith(magic):
+            return ext
+    if buf[:4] == b'RIFF' and buf[8:12] == b'WEBP':
+        return 'webp'
+    return ''
+
+
+def _remove_avatar_file(url):
+    name = os.path.basename(str(url or ''))
+    if not name or name in ('.', '..'):
+        return
+    path = os.path.join(config.avatar_dir, name)
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
 
 # ---------- 鉴权中间件 ----------
 
+def _live_admin():
+    """从会话取管理员，并回查数据库：账号被删除或会话版本变化即视为失效。"""
+    s = session.get('admin')
+    if not isinstance(s, dict) or not s.get('username'):
+        return None
+    row = admins.get(s['username'])
+    if row is None:
+        return None
+    if int(row['session_version']) != int(s.get('v', -1)):
+        return None
+    return {'username': row['username'], 'role': row['role'], 'avatar': row['avatar'] or ''}
+
+
 def _current_admin():
-    return session.get('admin') or None
+    return getattr(g, 'current_admin', None)
+
+
+def _reject_auth():
+    session.clear()
+    return jsonify({'ok': False, 'message': '未登录或会话已过期'}), 401
+
+
+def _write_gate(admin):
+    """后台写操作按账号限流，防止账号泄露后被脚本化批量调用。"""
+    if request.method not in ('POST', 'PATCH', 'PUT', 'DELETE'):
+        return None
+    gate = limiter.admin_write_limiter.hit(admin['username'])
+    if gate['ok']:
+        return None
+    return jsonify({'ok': False, 'message': '操作过于频繁，请稍后再试',
+                    'retryAfterMs': gate['retryAfterMs']}), 429
 
 
 def require_auth(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        admin = _current_admin()
+        admin = _live_admin()
         if not admin:
-            return jsonify({'ok': False, 'message': '未登录或会话已过期'}), 401
+            return _reject_auth()
+        blocked = _write_gate(admin)
+        if blocked:
+            return blocked
+        g.current_admin = admin
         return view(*args, **kwargs)
     return wrapper
 
@@ -38,11 +100,15 @@ def require_auth(view):
 def require_super(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        admin = _current_admin()
+        admin = _live_admin()
         if not admin:
-            return jsonify({'ok': False, 'message': '未登录或会话已过期'}), 401
-        if admin.get('role') != 'super':
+            return _reject_auth()
+        if admin['role'] != 'super':
             return jsonify({'ok': False, 'message': '需要超级管理员权限'}), 403
+        blocked = _write_gate(admin)
+        if blocked:
+            return blocked
+        g.current_admin = admin
         return view(*args, **kwargs)
     return wrapper
 
@@ -56,8 +122,8 @@ def _post_created(post):
 
 @bp.get('/api/posts')
 def api_posts():
-    page = max(1, int(request.args.get('page') or 1))
-    page_size = min(50, max(1, int(request.args.get('pageSize') or 20)))
+    page = int_arg('page', 1)
+    page_size = int_arg('pageSize', 20, 1, 50)
     data = store.list_public(page, page_size)
     data['rows'] = [_post_created(r) for r in data['rows']]
     return jsonify({'ok': True, **data})
@@ -138,20 +204,28 @@ def api_report(post_id):
 def api_login():
     body = get_body()
     ip = get_client_ip()
+    u = str(body.get('username') or '').strip()
+    p = str(body.get('password') or '')
+    user_key = u.lower()
     gate = limiter.login_limiter.check(ip)
+    if gate['ok']:
+        gate = limiter.login_user_limiter.check(user_key)
     if not gate['ok']:
         return jsonify({'ok': False, 'message': '登录尝试次数过多，请稍后再试',
                         'retryAfterMs': gate['retryAfterMs']}), 429
-    u = str(body.get('username') or '')
-    p = str(body.get('password') or '')
     admin = admins.verify(u, p)
     if not admin:
         limiter.login_limiter.fail(ip)
+        limiter.login_user_limiter.fail(user_key)
+        current_app.logger.info('AUDIT login_fail username=%s ip=%s', u or '-', ip or '-')
         return jsonify({'ok': False, 'message': '用户名或密码错误'}), 401
     limiter.login_limiter.reset(ip)
+    limiter.login_user_limiter.reset(user_key)
+    session.clear()
     session['admin'] = {'username': admin['username'], 'role': admin['role'],
-                        'avatar': admin['avatar']}
+                        'avatar': admin['avatar'], 'v': admin.pop('sessionVersion', 0)}
     session.permanent = True
+    current_app.logger.info('AUDIT login_ok username=%s ip=%s', admin['username'], ip or '-')
     return jsonify({'ok': True, **admin})
 
 
@@ -163,17 +237,12 @@ def api_logout():
 
 @bp.get('/api/admin/me')
 def api_me():
-    admin = _current_admin()
+    admin = _live_admin()
     if not admin:
+        session.clear()
         return jsonify({'ok': False}), 401
-    live = admins.get(admin['username'])
-    if live is not None:
-        live = {'username': live['username'], 'role': live['role'],
-                'avatar': live['avatar'] or ''}
-    else:
-        live = admin
-    return jsonify({'ok': True, 'username': live['username'], 'role': live['role'],
-                    'avatar': live.get('avatar') or '', 'isSuper': live['role'] == 'super'})
+    return jsonify({'ok': True, 'username': admin['username'], 'role': admin['role'],
+                    'avatar': admin['avatar'] or '', 'isSuper': admin['role'] == 'super'})
 
 
 # ---------- 账号管理（仅超管） ----------
@@ -209,13 +278,16 @@ def api_del_user(username):
 @require_auth
 def api_password():
     body = get_body()
+    me = _current_admin()
     r = admins.set_password(
-        _current_admin()['username'],
+        me['username'],
         body.get('oldPassword') or '',
         body.get('newPassword') or '',
     )
     if not r['ok']:
         return jsonify(r), 400
+    # 本机会话跟随新版本继续有效，其他设备上的旧会话立即失效
+    session['admin']['v'] = r.get('sessionVersion', 0)
     return jsonify({'ok': True, 'message': '密码已更新'})
 
 
@@ -250,14 +322,21 @@ def api_avatar():
         return jsonify({'ok': False, 'message': '图片内容为空'}), 400
     if len(buf) > config.avatar_max_bytes:
         return jsonify({'ok': False, 'message': '图片过大（限 2MB）'}), 413
+    ext = _sniff_image(buf)
+    if not ext:
+        return jsonify({'ok': False, 'message': '图片内容与声明的格式不符'}), 400
+    me = _current_admin()
+    old = admins.get(me['username'])
     os.makedirs(config.avatar_dir, exist_ok=True)
-    ext = 'jpg' if m.group(1) == 'jpeg' else m.group(1)
-    filename = f"{_current_admin()['username']}-{int(time.time() * 1000)}.{ext}"
+    # 文件名与用户名彻底解耦，杜绝路径穿越
+    filename = f'{uuid.uuid4().hex}.{ext}'
     with open(os.path.join(config.avatar_dir, filename), 'wb') as f:
         f.write(buf)
     url = f'/avatars/{filename}'
-    updated = admins.set_avatar(_current_admin()['username'], url)
-    _current_admin()['avatar'] = url  # 刷新当前会话头像
+    updated = admins.set_avatar(me['username'], url)
+    me['avatar'] = url
+    if old is not None:
+        _remove_avatar_file(old['avatar'])
     return jsonify({'ok': True, 'avatar': url, 'me': updated})
 
 
@@ -266,8 +345,8 @@ def api_avatar():
 @bp.get('/api/admin/posts')
 @require_auth
 def api_admin_posts():
-    page = max(1, int(request.args.get('page') or 1))
-    page_size = min(100, max(1, int(request.args.get('pageSize') or 30)))
+    page = int_arg('page', 1)
+    page_size = int_arg('pageSize', 30, 1, 100)
     status = request.args.get('status') or 'all'
     data = store.list_all(status, page, page_size)
     for r in data['rows']:
@@ -333,8 +412,8 @@ def api_admin_posts_batch():
 @bp.get('/api/admin/comments')
 @require_auth
 def api_admin_comments():
-    page = max(1, int(request.args.get('page') or 1))
-    page_size = min(100, max(1, int(request.args.get('pageSize') or 30)))
+    page = int_arg('page', 1)
+    page_size = int_arg('pageSize', 30, 1, 100)
     data = store.list_all_comments(page, page_size)
     for r in data['rows']:
         r['ipMasked'] = mask_ip(r.get('ip') or '')
@@ -355,8 +434,8 @@ def api_admin_comment_del(comment_id):
 @bp.get('/api/admin/reports')
 @require_auth
 def api_admin_reports():
-    page = max(1, int(request.args.get('page') or 1))
-    page_size = min(100, max(1, int(request.args.get('pageSize') or 30)))
+    page = int_arg('page', 1)
+    page_size = int_arg('pageSize', 30, 1, 100)
     status = request.args.get('status') or 'open'
     data = store.list_reports(status, page, page_size)
     for r in data['rows']:
@@ -394,9 +473,9 @@ def api_ips():
 @bp.post('/api/admin/ips/block')
 @require_auth
 def api_ip_block():
-    ip = normalize_ip((get_body().get('ip') or ''))
+    ip = valid_ip(get_body().get('ip') or '')
     if not ip:
-        return jsonify({'ok': False, 'message': 'IP 无效'}), 400
+        return jsonify({'ok': False, 'message': 'IP 格式无效'}), 400
     store.add_blocked_ip(ip)
     return jsonify({'ok': True, 'ip': ip})
 
@@ -404,9 +483,11 @@ def api_ip_block():
 @bp.post('/api/admin/ips/unblock')
 @require_auth
 def api_ip_unblock():
-    ip = normalize_ip((get_body().get('ip') or ''))
-    store.remove_blocked_ip(ip or '')
-    limiter.clear(ip or '')
+    ip = valid_ip(get_body().get('ip') or '')
+    if not ip:
+        return jsonify({'ok': False, 'message': 'IP 格式无效'}), 400
+    store.remove_blocked_ip(ip)
+    limiter.clear(ip)
     return jsonify({'ok': True})
 
 
@@ -415,10 +496,10 @@ def api_ip_unblock():
 def api_ips_batch_unblock():
     body = get_body()
     raw = body.get('ips') or []
-    ips = [normalize_ip(i) for i in raw if isinstance(i, str)] if isinstance(raw, list) else []
+    ips = [valid_ip(i) for i in raw if isinstance(i, str)] if isinstance(raw, list) else []
     ips = [i for i in ips if i]
     if not ips:
-        return jsonify({'ok': False, 'message': '未选择任何 IP'}), 400
+        return jsonify({'ok': False, 'message': '未选择任何有效 IP'}), 400
     if len(ips) > 200:
         return jsonify({'ok': False, 'message': '单次最多操作 200 个'}), 400
     for ip in ips:

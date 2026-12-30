@@ -1,5 +1,6 @@
 """帖子、评论、举报与封禁 IP 的数据访问层（对应旧实现 store.js）。"""
 import math
+import sqlite3
 import time
 import uuid
 
@@ -238,8 +239,8 @@ def create_report(post_id, reason, ip):
             (report_id, post_id, str(reason or '').strip()[:200], normalize_ip(ip), 'open', now),
         )
         conn.commit()
-    except Exception:
-        # 唯一约束冲突（该 IP 已举报过此帖子）
+    except sqlite3.IntegrityError:
+        # 仅捕获唯一约束冲突（该 IP 已举报过此帖子）；其他故障必须向上抛
         conn.rollback()
         return None
     row = conn.execute('SELECT * FROM reports WHERE id = ?', (report_id,)).fetchone()

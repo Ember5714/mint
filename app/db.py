@@ -27,12 +27,13 @@ CREATE TABLE IF NOT EXISTS blocked_ips (
   ip TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS admins (
-  username      TEXT PRIMARY KEY,
-  password_hash TEXT NOT NULL,
-  role          TEXT NOT NULL DEFAULT 'admin',
-  avatar        TEXT NOT NULL DEFAULT '',
-  created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
+  username        TEXT PRIMARY KEY,
+  password_hash   TEXT NOT NULL,
+  role            TEXT NOT NULL DEFAULT 'admin',
+  avatar          TEXT NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  session_version INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS comments (
   id         TEXT PRIMARY KEY,
@@ -56,10 +57,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_reports_unique ON reports(post_id, ip);
 
 
 def _init_connection(db_file):
-    conn = sqlite3.connect(db_file, check_same_thread=False)
+    # 默认 timeout 只有 5s，长写事务（如批量删除）会把并发写请求直接打成 500
+    conn = sqlite3.connect(db_file, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA foreign_keys=ON')
+    conn.execute('PRAGMA busy_timeout=30000')
     return conn
 
 
@@ -73,6 +76,7 @@ def ensure_schema():
     try:
         conn.executescript(_SCHEMA)
         _ensure_pinned_column(conn)
+        _ensure_session_version_column(conn)
         # 墙索引依赖 pinned 列，需在补列之后创建
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_posts_wall ON posts(status, pinned DESC, created_at DESC)')
@@ -89,6 +93,14 @@ def _ensure_pinned_column(conn):
     if 'pinned' not in cols:
         conn.execute('ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
         print('[db] 已在 posts 表新增 pinned 列（置顶）')
+
+
+def _ensure_session_version_column(conn):
+    """老库升级：admins 表补 session_version 列（用于让旧会话失效）。"""
+    cols = {r['name'] for r in conn.execute('PRAGMA table_info(admins)').fetchall()}
+    if 'session_version' not in cols:
+        conn.execute('ALTER TABLE admins ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0')
+        print('[db] 已在 admins 表新增 session_version 列（会话吊销）')
 
 
 def _seed_super_admin(conn):

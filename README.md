@@ -32,7 +32,7 @@
 ## 技术栈
 
 - **后端**：Python 3.10+ / Flask（`app/` 包结构）
-- **生产运行**：gunicorn（单进程多线程），前置 nginx 反代
+- **并发模型**：单进程多线程（gunicorn）；限流计数与 SQLite 写入都依赖单进程
 - **存储**：**SQLite**（Python 标准库 `sqlite3`，单文件 `data/campus-wall.db`），零外部数据库服务
 - **会话**：Flask 签名会话 Cookie（HttpOnly / SameSite=Lax）
 - **密码**：bcrypt（与既有数据兼容）
@@ -69,17 +69,10 @@ campus-wall/
 ├─ tests/test_api.py   # 接口回归测试（使用隔离的临时数据库）
 ├─ requirements.txt    # Python 依赖（flask、bcrypt、gunicorn）
 ├─ start.bat           # Windows 一键启动
-├─ start.sh            # Ubuntu / Linux 启动脚本（自动建 venv、装依赖）
-├─ deploy/
-│  ├─ install.sh                # Ubuntu 一键安装（FHS 布局 + systemd）
-│  ├─ update.sh                 # 服务器端更新（备份 → 替换 → 重启 → 失败回滚）
-│  ├─ push.ps1                  # Windows 本地一键推送更新
-│  ├─ push.sh                   # Linux / macOS 本地一键推送更新
-│  ├─ campus-wall.service.in    # systemd 服务模板
-│  └─ campus-wall.env.example   # /etc/campus-wall/campus-wall.env 示例
-└─ data/                        # 运行数据（自动创建，勿提交）
-   ├─ campus-wall.db            # SQLite 数据库（帖 / 评论 / 举报 / 封禁 / 管理员）
-   └─ avatars/                  # 管理员上传的头像文件
+├─ start.sh            # Linux 启动脚本（自动建 venv、装依赖）
+└─ data/               # 运行数据（自动创建，勿提交）
+   ├─ campus-wall.db   # SQLite 数据库（帖 / 评论 / 举报 / 封禁 / 管理员）
+   └─ avatars/         # 管理员上传的头像文件
 ```
 
 ---
@@ -87,27 +80,6 @@ campus-wall/
 ## 快速开始
 
 要求：**Python 3.10+**（开发时使用 3.10 验证）。
-
-### Ubuntu / Linux 一键启动
-
-```bash
-cd campus-wall
-chmod +x start.sh      # 首次需要
-./start.sh             # 前台启动 Web 服务，Ctrl+C 停止
-```
-
-`start.sh` 会自动：挑选可用解释器（优先 `.venv/bin/python`）→ 缺失时创建虚拟环境并安装依赖 → 校验 Python ≥ 3.10 → 启动服务。
-
-Ubuntu 上如缺少基础组件，先执行：
-
-```bash
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip
-```
-
-> 若从 Windows 复制项目过来，项目内的 `.venv` 是 Windows 结构（`Scripts/`），Linux 下脚本会重新创建 `bin/` 并安装依赖；也可直接删除 `.venv` 后运行 `./start.sh`。
->
-> 若提示 `bad interpreter: No such file or directory`，多半是文件被转成了 CRLF 换行，执行 `sed -i 's/\r$//' start.sh` 修复。
 
 ### Windows 一键启动
 
@@ -117,6 +89,27 @@ sudo apt install -y python3 python3-venv python3-pip
 2. 在当前窗口启动 Web 服务，浏览器访问 http://localhost:3000/ ，关闭窗口即停止服务。
 
 > 项目自带虚拟环境 `.venv`（已预装 flask + bcrypt）。若 `python` 不在 PATH 或缺少依赖，`start.bat` 会自动处理；也可直接使用 `.venv\Scripts\python.exe` 运行。
+
+### Linux 一键启动
+
+```bash
+cd campus-wall
+chmod +x start.sh      # 首次需要
+./start.sh             # 前台启动 Web 服务，Ctrl+C 停止
+```
+
+`start.sh` 会自动：挑选可用解释器（优先 `.venv/bin/python`）→ 缺失时创建虚拟环境并安装依赖 → 校验 Python ≥ 3.10 → 启动服务。
+
+如缺少基础组件，先执行：
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip
+```
+
+> 若从 Windows 复制项目过来，项目内的 `.venv` 是 Windows 结构（`Scripts/`），Linux 下脚本会重新创建 `bin/` 并安装依赖；也可直接删除 `.venv` 后运行 `./start.sh`。
+>
+> 若提示 `bad interpreter: No such file or directory`，多半是文件被转成了 CRLF 换行，执行 `sed -i 's/\r$//' start.sh` 修复。
 
 ### 手动启动
 
@@ -128,7 +121,7 @@ cd campus-wall
 ```
 
 ```bash
-# Ubuntu / Linux
+# Linux
 cd campus-wall
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -142,9 +135,9 @@ python3 -m venv .venv
 | 前台校园墙 | http://localhost:3000/ |
 | 管理后台 | http://localhost:3000/admin.html |
 
-> 管理后台默认超级管理员：`admin` / `admin123`，**请尽快修改密码**（见「账号体系」「配置」）。
+> 本地启动脚本会在未设置环境变量时注入开发默认值：管理员 `admin` / `admin123`。**请勿用于对外环境**，正式使用前务必通过 `ADMIN_PASSWORD` 设置强密码。
 
-> **报 `No module named 'flask'`？** 说明你用的 `python` 不是预装依赖的那个（本机可能同时存在多个解释器）。用 `start.bat`（Windows）或 `./start.sh`（Ubuntu）启动即可自动选择/安装；Windows 也可改用 `.venv\Scripts\python server.py`，Linux 改用 `.venv/bin/python server.py`。给当前解释器一次性补依赖：`python -m pip install -r requirements.txt`。
+> **报 `No module named 'flask'`？** 说明你用的 `python` 不是预装依赖的那个（本机可能同时存在多个解释器）。用 `start.bat`（Windows）或 `./start.sh`（Linux）启动即可自动选择/安装；Windows 也可改用 `.venv\Scripts\python server.py`，Linux 改用 `.venv/bin/python server.py`。给当前解释器一次性补依赖：`python -m pip install -r requirements.txt`。
 
 ---
 
@@ -157,7 +150,7 @@ cd campus-wall
 ```
 
 ```bash
-# Ubuntu / Linux
+# Linux
 cd campus-wall
 .venv/bin/python tests/test_api.py
 ```
@@ -195,7 +188,7 @@ cd campus-wall
 | 配置 | 默认值 | 环境变量 | 说明 |
 |------|--------|----------|------|
 | 端口 | `3000` | `PORT` | Web 服务端口 |
-| 监听地址 | `127.0.0.1` | `BIND_HOST` | 默认仅回环，外部流量经 nginx 反代进入 |
+| 监听地址 | `127.0.0.1` | `BIND_HOST` | 默认仅本机可访问；需要局域网内其他设备访问时设为 `0.0.0.0` |
 | 会话密钥 | **必填** | `SESSION_SECRET` | 会话签名密钥，缺失时服务拒绝启动 |
 | 会话 Cookie Secure | `true` | `COOKIE_SECURE` | 设为 `false` 仅在纯 HTTP 本地调试时需要 |
 | 发帖最小间隔 | `60000` ms | `RATE_INTERVAL_MS` | 同 IP 连续发帖间隔 |
@@ -208,10 +201,10 @@ cd campus-wall
 | 会话有效期 | `12` 小时 | `SESSION_LIFETIME_HOURS` | 登录会话时长 |
 | 超级管理员账号 | `admin` | `ADMIN_USERNAME` | 首次启动写入账号库 |
 | 超级管理员密码 | **必填** | `ADMIN_PASSWORD` | 缺失时服务拒绝启动 |
-| 运行数据根目录 | `data/` | `DATA_DIR` | 生产建议 `/var/lib/campus-wall` |
+| 运行数据根目录 | `data/` | `DATA_DIR` | SQLite 数据库与头像的存放位置 |
 | SQLite 数据库文件 | `<DATA_DIR>/campus-wall.db` | `DB_FILE` | 显式 `DB_FILE` 优先 |
 | 头像目录 | `<DATA_DIR>/avatars` | `AVATAR_DIR` | 对外以 `/avatars` 访问 |
-| 日志文件 | 空（stdout/stderr） | `LOG_FILE` | 生产可用 `/var/log/campus-wall/campus-wall.log` |
+| 日志文件 | 空（stdout/stderr） | `LOG_FILE` | 留空则只输出到控制台 |
 | 日志级别 | `INFO` | `LOG_LEVEL` | DEBUG / INFO / WARNING / ERROR |
 | 日志轮转 | `5MB` / `5` 份 | `LOG_MAX_BYTES` / `LOG_BACKUP_COUNT` | 仅设置 `LOG_FILE` 时生效 |
 
@@ -223,7 +216,7 @@ $env:PORT=8080; $env:MODERATION="true"; .venv\Scripts\python server.py
 ```
 
 ```bash
-# Ubuntu / Linux
+# Linux
 PORT=8080 MODERATION=true .venv/bin/python server.py
 ```
 
@@ -265,106 +258,15 @@ PORT=8080 MODERATION=true .venv/bin/python server.py
 
 ---
 
-## 部署与安全
+## 安全说明
 
-- **修改默认凭据**：必须通过环境变量 `ADMIN_PASSWORD`、`SESSION_SECRET` 覆盖默认账号与会话密钥。
-- **反向代理（Nginx 等）**：服务默认只监听 `127.0.0.1`，仅当请求来自本机反代时才采信 `X-Forwarded-For`（取最后一段，即 nginx 追加的真实 IP），其余情况一律使用 socket 对端地址。这样即使有人直连后端端口，也无法通过伪造 `X-Forwarded-For` 绕过限流与封禁。若改为多级代理，需同步调整 `app/util.py` 的 `get_client_ip`。
-- **HTTPS**：生产环境建议置于启用 TLS 的反向代理之后。会话 Cookie 默认带 `Secure` 标记（仅本地 HTTP 调试时用 `COOKIE_SECURE=false` 关闭），并下发 `Strict-Transport-Security`。
+- **关键配置必填**：`SESSION_SECRET` 与 `ADMIN_PASSWORD` 未设置时服务直接拒绝启动，不会静默回退到默认值。
 - **后台登录防爆破**：同一 IP 在 `LOGIN_WINDOW_SECONDS` 内失败 `LOGIN_MAX_FAILURES` 次即锁定 `LOGIN_BLOCK_SECONDS`，锁定期间即使口令正确也返回 429。
-- **限流为进程内实现**：单进程部署即可；若多实例/多进程，请将 `app/rate_limit.py` 替换为基于 Redis 等共享存储的实现（接口保持一致）。
-- **数据文件**：`data/campus-wall.db` 含发帖 IP 等隐私信息与管理员 bcrypt 密码哈希；`data/avatars/` 是用户上传的头像。数据库与头像目录均注意备份与访问权限控制。采用 SQLite WAL 模式，服务运行期间勿手动复制数据库文件。
-
-### Ubuntu 部署（FHS 目录布局）
-
-生产部署按 Linux 文件系统规范拆分：
-
-| 用途 | 路径 | 说明 |
-|------|------|------|
-| 代码 + 虚拟环境 | `/opt/campus-wall` | 只读即可运行 |
-| 配置 | `/etc/campus-wall/campus-wall.env` | `KEY=VALUE`，systemd `EnvironmentFile` |
-| 运行数据 | `/var/lib/campus-wall` | SQLite 数据库、`avatars/` 头像 |
-| 日志 | `/var/log/campus-wall` | 也可不落盘，直接由 journal 收集 |
-
-一键安装（推荐）：
-
-```bash
-cd campus-wall
-chmod +x deploy/install.sh
-sudo ./deploy/install.sh
-```
-
-脚本会：安装 `python3-venv` 等依赖 → 复制代码到 `/opt/campus-wall` → 建虚拟环境并装依赖 → 创建数据/日志/配置目录 → 生成随机 `SESSION_SECRET` 与管理员密码 → 渲染并安装 systemd 服务 → 启动。
-
-> 生产由 **gunicorn** 承载（`--bind 127.0.0.1:${PORT} --workers 1 --threads 8`）。必须显式写 `--bind`：gunicorn 27 在检测到 `PORT` 环境变量时会默认绑定 `0.0.0.0:$PORT`，会绕开 nginx 暴露后端。刻意不用多 worker：发帖/评论/举报/登录限流是进程内计数，多进程会让配额翻倍；单进程多线程既保证限流准确，也避免 SQLite 多进程写冲突。需要横向扩展时请先把 `app/rate_limit.py` 换成 Redis 等共享存储实现。
-
-部署后：
-
-```bash
-systemctl status campus-wall
-journalctl -u campus-wall -f                     # 方式一：journal
-tail -f /var/log/campus-wall/campus-wall.log     # 方式二：文件日志（配置中已写 LOG_FILE）
-```
-
-配置模板见 `deploy/campus-wall.env.example`，关键项：
-
-```ini
-PORT=3000
-DATA_DIR=/var/lib/campus-wall
-LOG_FILE=/var/log/campus-wall/campus-wall.log
-SESSION_SECRET=随机长字符串
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=强密码
-```
-
-> `LOG_FILE` 留空则只输出到 stdout/stderr，由 systemd journal 收集（推荐，无需自行管理轮转）。填写后应用会按 `LOG_MAX_BYTES` / `LOG_BACKUP_COUNT` 自动轮转；目录不可写时自动回退到 stderr，不影响启动。
-
-### 日常更新（一键发布）
-
-服务器端 `deploy/update.sh` 会依次：校验代码包路径 → 备份 SQLite 数据库 → 备份旧代码 → 替换代码（保留 `.venv` 与 `/var/lib` 数据）→ 用清华源更新依赖 → 重启服务 → 健康检查；启动失败会**自动回滚**到上一版本。
-
-在开发机执行：
-
-```powershell
-# Windows：-Server / -User，或先设置环境变量 CW_SERVER / CW_USER
-.\deploy\push.ps1 -Server <服务器IP> -User <SSH用户>
-```
-
-```bash
-# Linux / macOS
-./deploy/push.sh <服务器IP> <SSH用户>
-```
-
-首次使用前需要两件事：
-
-1. 开发机生成部署密钥，并把公钥写入服务器 `~/.ssh/authorized_keys`。
-2. 服务器 `/etc/sudoers.d/campus-wall` 允许免密执行更新脚本（仅此一条命令）：
-   ```
-   <SSH用户> ALL=(root) NOPASSWD: /opt/campus-wall/deploy/update.sh
-   ```
-   用 `visudo -cf /etc/sudoers.d/campus-wall` 校验后再使用。
-
-未配置密钥时 `scp` / `ssh` 会提示输入密码；但 `sudo` 需要终端，建议配置上面的 NOPASSWD 规则。
-
-更新产物：数据库备份在 `/var/lib/campus-wall/backups/`（保留最近 10 份），旧代码在 `/opt/campus-wall.bak`（确认无误后可删除）。
-
-手动安装（不使用脚本）：把 `deploy/campus-wall.service.in` 复制到 `/etc/systemd/system/campus-wall.service`，替换其中的 `@APP_DIR@`、`@CONF_DIR@`、`@DATA_DIR@`、`@LOG_DIR@`、`@SERVICE_USER@` 占位符，再执行 `systemctl daemon-reload && systemctl enable --now campus-wall`。
-
-> 服务单元启用了 `ProtectSystem=strict`，只有 `/var/lib/campus-wall` 与 `/var/log/campus-wall` 可写；因此**不要**把数据目录改到 `/opt` 下（除非同步调整 `ReadWritePaths`）。
->
-> 限流与登录会话都是**进程内**状态，务必保持**单进程**运行（不要用多 worker 的 gunicorn/uwsgi，否则限流失效、会话随机失效）。如需多实例，请先按上文把限流与会话改为 Redis 等共享存储。
-
-### 服务器安全基线
-
-生产机已按下列基线加固，重装或迁移时需同步：
-
-| 项目 | 配置 |
-|------|------|
-| SSH | 仅公钥认证：`/etc/ssh/sshd_config.d/00-hardening.conf` 设 `PasswordAuthentication no`、`X11Forwarding no`、`MaxAuthTries 3`（该文件必须排在 `50-cloud-init.conf` 之前，sshd 对同名参数取**首个**值） |
-| 防火墙 | 只对公网放行 22/80/443；21（FTP）、888（phpMyAdmin）、40935（宝塔）、39000-40000（FTP 被动）仅放行内网网段；3000 仅内网 |
-| 后端监听 | gunicorn 只绑 `127.0.0.1:3000`，外部流量必须经 nginx |
-| MySQL | `/etc/my.cnf` 中 `bind-address = 127.0.0.1`，不对外暴露 3306 |
-| fail2ban | `/etc/fail2ban/jail.d/sshd.local` 启用 sshd jail（5 次失败封 1 小时） |
-| systemd 沙箱 | `NoNewPrivileges`、`PrivateDevices`、`ProtectKernel*`、`ProtectClock`、`RestrictNamespaces`、`RestrictSUIDSGID`、`RestrictAddressFamilies` 等，仅数据与日志目录可写 |
+- **客户端 IP 识别**：仅当请求来自 `127.0.0.1` / `::1` 时才采信 `X-Forwarded-For` 的最后一段，其余情况一律使用 socket 对端地址，防止伪造请求头绕过限流与封禁。
+- **Cookie 与传输安全**：会话 Cookie 默认 `HttpOnly` + `Secure` + `SameSite=Lax`，并下发 `Strict-Transport-Security`；纯 HTTP 本地调试时可用 `COOKIE_SECURE=false` 关闭 Secure。
+- **前端渲染**：所有用户内容经 `escapeHtml` 转义后再渲染，避免 XSS。
+- **限流为进程内实现**：需单进程运行；若多实例运行，请将 `app/rate_limit.py` 替换为基于 Redis 等共享存储的实现（接口保持一致）。
+- **数据文件**：`data/campus-wall.db` 含发帖 IP 等隐私信息与管理员 bcrypt 密码哈希，`data/avatars/` 是上传的头像；数据库采用 SQLite WAL 模式，运行期间请勿手动复制数据库文件。
 
 ---
 
@@ -374,9 +276,15 @@ ADMIN_PASSWORD=强密码
 - **发帖提示"发得太快了"**：这是同 IP 的限流生效，等 `RATE_INTERVAL_MS` 后再试。
 - **管理接口提示未登录**：服务重启后内存会话失效，重新登录即可。
 - **提示"需要超级管理员权限"**：该操作（如添加/删除管理员）仅 `admin` 超级管理员可执行。
-- **Ubuntu 报 `ensurepip is not available` / 无法建 venv**：安装 `sudo apt install -y python3-venv python3-pip` 后重试。
-- **Ubuntu 报 `./start.sh: Permission denied`**：执行 `chmod +x start.sh`。
-- **Ubuntu 报 `bad interpreter`**：文件被转成 CRLF 换行，执行 `sed -i 's/\r$//' start.sh`。
-- **Ubuntu 上 `bcrypt` 安装失败**：安装构建依赖 `sudo apt install -y build-essential libffi-dev python3-dev`，或改用 `python3 -m pip install --only-binary=:all: bcrypt`。
+- **报 `ensurepip is not available` / 无法建 venv**：安装 `sudo apt install -y python3-venv python3-pip` 后重试。
+- **报 `./start.sh: Permission denied`**：执行 `chmod +x start.sh`。
+- **报 `bad interpreter`**：文件被转成 CRLF 换行，执行 `sed -i 's/\r$//' start.sh`。
+- **`bcrypt` 安装失败**：安装构建依赖 `sudo apt install -y build-essential libffi-dev python3-dev`，或改用 `python3 -m pip install --only-binary=:all: bcrypt`。
 
----
+
+## 关于
+   最初的构想以及基本的结构大多都是 Oracle0219 写的，我（Ember5714）仅仅完善了一下一些基本功能（而且还是拿AI写的）所以收把项目迁移到ta的账户下了，刚刚告诉ta时我才知道™还没有github账户呢，我问他那你之前不用吗，ta收自己有感兴趣的项目直接下载了，别的啥也不看...
+
+   写这个项目我们大概用了半年，因为每天都要上学，只有周六晚上能有时间写点，气死我了
+   最后还好是没有烂尾这个项目，也算是我做过的第一个项目了（之前那个项目纯是AI写着玩的，我对JavaScript的认知几乎为零，所以不算）希望大家可以给点建议
+   

@@ -1,4 +1,7 @@
-"""基于 IP 的内存限流（服务重启后重置；单进程足够）。"""
+"""基于内存的限流（单进程；重启后计数重置）。
+
+所有字典都有条目上限，超出后按最旧记录淘汰，避免公网大量独立 IP 造成内存无界增长。
+"""
 import threading
 import time
 
@@ -6,9 +9,27 @@ from . import store
 from .config import config
 
 _DAY_MS = 24 * 60 * 60 * 1000
+_HOUR_MS = 60 * 60 * 1000
+_MAX_KEYS = config.max_tracked_ips
 _LOCK = threading.Lock()
 _last_post_at = {}   # ip -> 上次发帖时间戳
 _recent_posts = {}   # ip -> [时间戳] 滚动 24h 窗口
+
+
+def _evict_oldest(mapping, keep):
+    """把映射裁剪到 keep 条以内，优先丢弃时间戳最早的条目。
+
+    超额时一次淘汰至少 10%，而不是每次只淘汰 1 条：否则每个新键都要对
+    整个字典排序，20 万独立 IP 的写入会退化成分钟级卡顿。
+    """
+    if len(mapping) <= keep:
+        return
+    excess = len(mapping) - keep
+    batch = max(excess, max(1, keep // 10))
+    items = sorted(mapping.items(), key=lambda kv: kv[1][-1] if isinstance(kv[1], list) and kv[1] else
+                   (kv[1] if isinstance(kv[1], (int, float)) else 0))
+    for key, _ in items[: min(batch, len(items))]:
+        mapping.pop(key, None)
 
 
 def _prune(ip, now):
@@ -22,6 +43,20 @@ def _prune(ip, now):
     else:
         _recent_posts.pop(ip, None)
     return kept
+
+
+def _sweep(now):
+    """字典过大时清理陈旧条目（调用方需持有 _LOCK）。"""
+    if len(_recent_posts) <= _MAX_KEYS and len(_last_post_at) <= _MAX_KEYS:
+        return
+    stale = now - _HOUR_MS
+    for ip in [k for k, v in _recent_posts.items() if not v or v[-1] < stale]:
+        _recent_posts.pop(ip, None)
+        _last_post_at.pop(ip, None)
+    for ip in [k for k, v in _last_post_at.items() if v < stale]:
+        _last_post_at.pop(ip, None)
+    _evict_oldest(_recent_posts, _MAX_KEYS)
+    _evict_oldest(_last_post_at, _MAX_KEYS)
 
 
 def check(ip):
@@ -52,6 +87,7 @@ def record(ip):
     with _LOCK:
         _last_post_at[ip] = now
         _recent_posts.setdefault(ip, []).append(now)
+        _sweep(now)
 
 
 def clear(ip):
@@ -105,6 +141,9 @@ class _ActionLimiter:
         with self._lock:
             self._last[ip] = now
             self._recent.setdefault(ip, []).append(now)
+            if len(self._recent) > _MAX_KEYS or len(self._last) > _MAX_KEYS:
+                _evict_oldest(self._recent, _MAX_KEYS)
+                _evict_oldest(self._last, _MAX_KEYS)
 
     def clear(self, ip):
         with self._lock:
@@ -117,44 +156,78 @@ report_limiter = _ActionLimiter(config.report_min_interval_ms, config.report_dai
 
 
 class _FailureLimiter:
-    """按 IP 统计失败次数，达到阈值后锁定一段时间（用于后台登录防爆破）。"""
+    """统计失败次数，达到阈值后锁定一段时间（用于后台登录防爆破）。"""
 
     def __init__(self, max_failures, window_seconds, block_seconds):
         self.max_failures = max_failures
         self.window_seconds = window_seconds
         self.block_seconds = block_seconds
-        self._fails = {}           # ip -> [失败时间戳]
-        self._blocked_until = {}   # ip -> 解锁时间戳
+        self._fails = {}           # key -> [失败时间戳]
+        self._blocked_until = {}   # key -> 解锁时间戳
         self._lock = threading.Lock()
 
-    def check(self, ip):
+    def check(self, key):
         """返回 {ok: True} 或 {ok: False, retryAfterMs}。"""
         now = time.time()
         with self._lock:
-            until = self._blocked_until.get(ip)
+            until = self._blocked_until.get(key)
             if not until:
                 return {'ok': True}
             if until > now:
                 return {'ok': False, 'retryAfterMs': int((until - now) * 1000)}
-            self._blocked_until.pop(ip, None)
+            self._blocked_until.pop(key, None)
             return {'ok': True}
 
-    def fail(self, ip):
+    def fail(self, key):
         now = time.time()
         with self._lock:
-            arr = [t for t in self._fails.get(ip, []) if t > now - self.window_seconds]
+            arr = [t for t in self._fails.get(key, []) if t > now - self.window_seconds]
             arr.append(now)
             if len(arr) >= self.max_failures:
-                self._blocked_until[ip] = now + self.block_seconds
-                self._fails.pop(ip, None)
+                self._blocked_until[key] = now + self.block_seconds
+                self._fails.pop(key, None)
             else:
-                self._fails[ip] = arr
+                self._fails[key] = arr
+            if len(self._fails) > _MAX_KEYS or len(self._blocked_until) > _MAX_KEYS:
+                cutoff = now - self.window_seconds
+                for k in [k for k, v in self._fails.items() if not v or v[-1] < cutoff]:
+                    self._fails.pop(k, None)
+                for k in [k for k, v in self._blocked_until.items() if v < now]:
+                    self._blocked_until.pop(k, None)
+                _evict_oldest(self._fails, _MAX_KEYS)
+                _evict_oldest(self._blocked_until, _MAX_KEYS)
 
-    def reset(self, ip):
+    def reset(self, key):
         with self._lock:
-            self._fails.pop(ip, None)
-            self._blocked_until.pop(ip, None)
+            self._fails.pop(key, None)
+            self._blocked_until.pop(key, None)
+
+
+class _WindowLimiter:
+    """按任意键统计窗口内事件数（后台写接口按管理员账号限流）。"""
+
+    def __init__(self, max_events, window_seconds):
+        self.max_events = max_events
+        self.window_seconds = window_seconds
+        self._events = {}
+        self._lock = threading.Lock()
+
+    def hit(self, key):
+        now = time.time()
+        with self._lock:
+            arr = [t for t in self._events.get(key, []) if t > now - self.window_seconds]
+            if len(arr) >= self.max_events:
+                return {'ok': False,
+                        'retryAfterMs': int((arr[0] + self.window_seconds - now) * 1000)}
+            arr.append(now)
+            self._events[key] = arr
+            if len(self._events) > _MAX_KEYS:
+                _evict_oldest(self._events, _MAX_KEYS)
+            return {'ok': True}
 
 
 login_limiter = _FailureLimiter(
     config.login_max_failures, config.login_window_seconds, config.login_block_seconds)
+login_user_limiter = _FailureLimiter(
+    config.login_user_max_failures, config.login_window_seconds, config.login_block_seconds)
+admin_write_limiter = _WindowLimiter(config.admin_write_per_minute, 60)

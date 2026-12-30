@@ -5,10 +5,17 @@ import sqlite3
 from app import create_app
 from app.config import config
 
+_DEBUG = os.getenv('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
+if _DEBUG and os.getenv('CW_ENV', 'production').strip().lower() != 'development':
+    raise SystemExit(
+        'FATAL: 生产环境禁止开启 FLASK_DEBUG（会暴露 Werkzeug 调试控制台）。\n'
+        '  本地调试请同时设置 CW_ENV=development；生产请用 gunicorn 启动。'
+    )
+
 app = create_app()
 
 if __name__ == '__main__':
-    debug = os.getenv('FLASK_DEBUG', '').strip().lower() in ('1', 'true', 'yes')
+    debug = _DEBUG
     print('========================================')
     print('  匿名校园墙服务已启动（Python/Flask）')
     print(f"  前台地址:   http://localhost:{config.port}/")

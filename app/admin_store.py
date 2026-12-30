@@ -1,8 +1,12 @@
 """管理员账号库（多账号 / 角色 / 头像），对应旧实现 adminStore.js。"""
+import re
 from datetime import datetime
 
 from . import security
 from .db import get_db
+
+# 用户名会出现在 URL、文件名与前端属性中，只允许安全字符
+_USERNAME_RE = re.compile(r'^[\w\u4e00-\u9fa5.-]{2,20}$')
 
 
 def _sanitize(row):
@@ -31,14 +35,29 @@ def get(username):
 def verify(username, password):
     row = get(username)
     if not row:
+        # 账号不存在时也跑一次 bcrypt，避免用响应时间枚举用户名
+        security.verify_dummy(password)
         return None
-    return _sanitize(row) if security.check_password(password, row['password_hash']) else None
+    if not security.check_password(password, row['password_hash']):
+        return None
+    return {**_sanitize(row), 'sessionVersion': row['session_version']}
+
+
+def _valid_username(uname):
+    if not _USERNAME_RE.match(uname):
+        return False
+    # 不允许以点/短横线开头或结尾，也不允许出现连续点（避免路径语义）
+    if uname[0] in '.-' or uname[-1] in '.-' or '..' in uname:
+        return False
+    return True
 
 
 def create(username, password, role='admin'):
     uname = str(username or '').strip()
-    if not uname or any(c.isspace() for c in uname):
-        return {'ok': False, 'message': '用户名不能为空且不能包含空格'}
+    if not uname:
+        return {'ok': False, 'message': '用户名不能为空'}
+    if not _valid_username(uname):
+        return {'ok': False, 'message': '用户名只能包含字母、数字、下划线、中文、点或短横线（2-20 位）'}
     if get(uname):
         return {'ok': False, 'message': '该用户名已存在'}
     if not password or len(str(password)) < 6:
@@ -46,8 +65,8 @@ def create(username, password, role='admin'):
     now = int(datetime.now().timestamp() * 1000)
     conn = get_db()
     conn.execute(
-        'INSERT INTO admins (username, password_hash, role, avatar, created_at, updated_at) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO admins (username, password_hash, role, avatar, created_at, updated_at, session_version) '
+        'VALUES (?, ?, ?, ?, ?, ?, 0)',
         (uname, security.hash_password(str(password)), 'super' if role == 'super' else 'admin',
          '', now, now),
     )
@@ -77,12 +96,14 @@ def set_password(username, current_password, new_password):
     if not new_password or len(str(new_password)) < 6:
         return {'ok': False, 'message': '新密码至少 6 位'}
     conn = get_db()
+    # 自增 session_version：其他设备上的旧会话立即失效
     conn.execute(
-        'UPDATE admins SET password_hash = ?, updated_at = ? WHERE username = ?',
+        'UPDATE admins SET password_hash = ?, session_version = session_version + 1, updated_at = ? '
+        'WHERE username = ?',
         (security.hash_password(str(new_password)), int(datetime.now().timestamp() * 1000), username),
     )
     conn.commit()
-    return {'ok': True}
+    return {'ok': True, 'sessionVersion': get(username)['session_version']}
 
 
 def set_avatar(username, avatar):
