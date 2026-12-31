@@ -21,6 +21,9 @@ backups/
 *.pem
 *.key
 
+# 部署脚本与服务器配置：仅本地保留，不上传仓库
+deploy/
+
 # 打包产物
 *.tar.gz
 *.zip
