@@ -102,7 +102,6 @@
   // ---------- 帖子管理 ----------
   const statusMap = { pending: '待审核', approved: '已显示', hidden: '已隐藏' };
   const statusClass = { pending: 's-pending', approved: 's-approved', hidden: 's-hidden' };
-  const LONG_THRESHOLD = 150;
   let postPage = 1;
   let postStatus = 'all';
   const pageSize = 20;
@@ -174,7 +173,7 @@
       }
       listEl.innerHTML = '';
       data.rows.forEach(p => listEl.appendChild(renderPostRow(p)));
-      listEl.querySelectorAll('p.admin-content.clamp-text').forEach(finalizeClamp);
+      listEl.querySelectorAll('p.admin-content').forEach(finalizeClamp);
       renderAdminPagination(data);
       updatePostSelectionUI();
     } catch (e) {
@@ -217,7 +216,7 @@
         <span class="admin-time">${esc(p.createdText)}</span>
         <span class="admin-ip">IP: ${esc(p.ipMasked)}</span>
       </div>
-      <p class="admin-content${p.content.length > LONG_THRESHOLD ? ' clamp-text' : ''}">${esc(p.content)}</p>
+      <p class="admin-content clamp-text">${esc(p.content)}</p>
       ${p.image ? `<img class="admin-post-image" src="${escAttr(p.image)}" alt="帖子图片" loading="lazy" />` : ''}
       <div class="admin-actions">
         ${actionHtml}
@@ -260,8 +259,12 @@
     return row;
   }
 
-  // 超长内容折叠为若干行，附「展开/收起」按钮；实际不足则撤销折叠
+  // 超过 3 行时收起并显示「展开全文」按钮；未超过 3 行保持原样
   function finalizeClamp(el) {
+    if (!el || !el.textContent.trim()) {
+      if (el) el.classList.remove('clamp-text');
+      return;
+    }
     const wrap = document.createElement('div');
     wrap.className = 'clamp-wrap collapsed';
     el.replaceWith(wrap);

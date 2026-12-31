@@ -129,7 +129,28 @@
     return new Date(ts).toLocaleDateString('zh-CN');
   }
 
-  const LONG_THRESHOLD = 150;
+  // 超过 3 行时收起并显示「展开全文」按钮；未超过 3 行保持原样
+  function finalizeClamp(el) {
+    if (!el || !el.textContent.trim()) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'clamp-wrap collapsed';
+    el.replaceWith(wrap);
+    wrap.appendChild(el);
+    if (el.scrollHeight <= el.clientHeight + 1) {
+      wrap.replaceWith(el);
+      el.classList.remove('clamp-text');
+      return;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'clamp-btn';
+    btn.textContent = '展开全文 ▾';
+    wrap.appendChild(btn);
+    btn.addEventListener('click', () => {
+      const collapsed = wrap.classList.toggle('collapsed');
+      btn.textContent = collapsed ? '展开全文 ▾' : '收起 ▴';
+    });
+  }
 
   function renderPost(p) {
     const card = document.createElement('article');
@@ -162,30 +183,7 @@
     const imageHtml = p.image
       ? `<div class="post-image-wrap"><img class="post-image" src="${escapeHtml(p.image)}" alt="投稿图片" loading="lazy"></div>`
       : '';
-    if (p.content.length > LONG_THRESHOLD) {
-      card.innerHTML = `${head}<p class="post-content clamp-text">${safe}</p>${imageHtml}`;
-      // 仅当内容确实被截断到多行时才需要折叠按钮
-      const el = card.querySelector('.post-content');
-      if (el.scrollHeight > el.clientHeight + 1) {
-        const wrap = document.createElement('div');
-        wrap.className = 'clamp-wrap collapsed';
-        el.replaceWith(wrap);
-        wrap.appendChild(el);
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'clamp-btn';
-        btn.textContent = '展开全文 ▾';
-        wrap.appendChild(btn);
-        btn.addEventListener('click', () => {
-          const collapsed = wrap.classList.toggle('collapsed');
-          btn.textContent = collapsed ? '展开全文 ▾' : '收起 ▴';
-        });
-      } else {
-        el.classList.remove('clamp-text');
-      }
-    } else {
-      card.innerHTML = `${head}<p class="post-content">${safe}</p>${imageHtml}`;
-    }
+    card.innerHTML = `${head}<p class="post-content clamp-text">${safe}</p>${imageHtml}`;
     const postImg = card.querySelector('.post-image');
     if (postImg) postImg.addEventListener('click', () => window.open(postImg.src, '_blank', 'noopener'));
 
@@ -380,6 +378,8 @@
       const frag = document.createDocumentFragment();
       data.rows.forEach(p => frag.appendChild(renderPost(p)));
       list.appendChild(frag);
+      // 卡片挂载到文档后才能测量真实行数，超过 3 行的正文在此处收起
+      list.querySelectorAll('.post-content').forEach(finalizeClamp);
       renderPagination(data);
     } catch (e) {
       list.innerHTML = `<p class="empty">加载失败：${escapeHtml(e.message)}</p>`;
