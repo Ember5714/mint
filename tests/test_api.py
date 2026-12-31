@@ -10,6 +10,7 @@ sys.path.insert(0, ROOT)
 _TMP = tempfile.mkdtemp(prefix='campus-wall-test-')
 os.environ['DB_FILE'] = os.path.join(_TMP, 'test.db')
 os.environ['AVATAR_DIR'] = os.path.join(_TMP, 'avatars')
+os.environ['POST_IMAGE_DIR'] = os.path.join(_TMP, 'post-images')
 # 关键配置已改为 fail-closed：测试显式提供开发值
 os.environ.setdefault('ADMIN_PASSWORD', 'admin123')
 os.environ.setdefault('SESSION_SECRET', 'test-only-session-secret')
@@ -159,6 +160,33 @@ check('头像上传', r.status_code == 200 and d['ok'] and d['avatar'].startswit
 if d.get('ok'):
     av = c.get(d['avatar'])
     check('头像可访问', av.status_code == 200)
+
+# 16b. 投稿配图：纯图片投稿、图片可访问、伪造图片被拒、删除帖子同步清理文件
+img_c = app.test_client()
+r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': data_url},
+               environ_base={'REMOTE_ADDR': '10.0.0.21'})
+d = body(r)
+check('纯图片投稿 201', r.status_code == 201 and d['post']['image'].startswith('/post-images/'), json.dumps(d, ensure_ascii=False))
+img_url = d['post']['image'] if r.status_code == 201 else ''
+img_id = d['post']['id'] if r.status_code == 201 else ''
+r = c.get(img_url)
+check('投稿图片可访问', r.status_code == 200)
+bad_url = 'data:image/png;base64,' + base64.b64encode(b'<html>not image</html>').decode()
+r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': bad_url},
+               environ_base={'REMOTE_ADDR': '10.0.0.22'})
+check('伪造图片被拒 400', r.status_code == 400)
+r = c.delete(f'/api/admin/posts/{img_id}')
+check('删除带图帖子', r.status_code == 200)
+r = c.get(img_url)
+check('删除帖子后图片同步清理', r.status_code == 404)
+# 实名投稿同样支持配图
+r = c.post('/api/admin/post', json={'content': '', 'image': data_url})
+d = body(r)
+check('实名图片投稿 201', r.status_code == 201 and d['post']['image'].startswith('/post-images/'), json.dumps(d, ensure_ascii=False))
+if r.status_code == 201:
+    r = c.get(d['post']['image'])
+    check('实名投稿图片可访问', r.status_code == 200)
+    c.delete(f"/api/admin/posts/{d['post']['id']}")
 
 # 17. 非法 JSON -> 400
 r = c.post('/api/posts', data='{bad json', content_type='application/json')

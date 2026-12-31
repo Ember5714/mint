@@ -218,6 +218,7 @@
         <span class="admin-ip">IP: ${esc(p.ipMasked)}</span>
       </div>
       <p class="admin-content${p.content.length > LONG_THRESHOLD ? ' clamp-text' : ''}">${esc(p.content)}</p>
+      ${p.image ? `<img class="admin-post-image" src="${escAttr(p.image)}" alt="帖子图片" loading="lazy" />` : ''}
       <div class="admin-actions">
         ${actionHtml}
         <button class="btn btn-sm ${p.pinned ? 'btn-pin-on' : ''}" data-action="pin" data-id="${p.id}" data-pinned="${p.pinned ? 1 : 0}">${p.pinned ? '取消置顶' : '置顶'}</button>
@@ -538,21 +539,104 @@
   }
 
   // ---------- 实名投稿 ----------
+  const REAL_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const REAL_MAX_IMAGE_SIDE = 1600;
+  let realImage = '';
+
+  function dataUrlBytes(dataUrl) {
+    const idx = dataUrl.indexOf(',');
+    const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : '';
+    return Math.floor(b64.length * 3 / 4);
+  }
+
+  // 小于 2MB 直接使用原图（保留 GIF 动画）；超出则等比缩放到 1600px 并转 JPEG 压缩
+  function prepareRealImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.onload = () => {
+        const src = String(reader.result || '');
+        if (dataUrlBytes(src) <= REAL_MAX_IMAGE_BYTES) { resolve(src); return; }
+        const img = new Image();
+        img.onerror = () => reject(new Error('图片解析失败'));
+        img.onload = () => {
+          let { width, height } = img;
+          const scale = Math.min(1, REAL_MAX_IMAGE_SIDE / Math.max(width, height));
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          let quality = 0.85;
+          let out = canvas.toDataURL('image/jpeg', quality);
+          while (dataUrlBytes(out) > REAL_MAX_IMAGE_BYTES && quality > 0.4) {
+            quality -= 0.1;
+            out = canvas.toDataURL('image/jpeg', quality);
+          }
+          if (dataUrlBytes(out) > REAL_MAX_IMAGE_BYTES) reject(new Error('图片过大，请换一张更小的图片'));
+          else resolve(out);
+        };
+        img.src = src;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function clearRealImage() {
+    realImage = '';
+    $('realImageInput').value = '';
+    $('realImagePreviewImg').removeAttribute('src');
+    $('realImagePreview').hidden = true;
+  }
+
   $('realContent').addEventListener('input', () => {
     $('realCounter').textContent = `${$('realContent').value.length} / 500`;
+  });
+  $('realPickImage').addEventListener('click', () => $('realImageInput').click());
+  $('realImageInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+      $('realHint').textContent = '仅支持 PNG/JPEG/GIF/WebP 图片';
+      e.target.value = '';
+      return;
+    }
+    $('realPickImage').disabled = true;
+    $('realHint').textContent = '正在处理图片……';
+    try {
+      realImage = await prepareRealImage(file);
+      $('realImagePreviewImg').src = realImage;
+      $('realImagePreview').hidden = false;
+      $('realHint').textContent = '';
+    } catch (err) {
+      realImage = '';
+      $('realHint').textContent = err.message || '图片处理失败';
+      e.target.value = '';
+    } finally {
+      $('realPickImage').disabled = false;
+    }
+  });
+  $('realImageRemove').addEventListener('click', () => {
+    clearRealImage();
+    $('realHint').textContent = '';
   });
   $('realForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const c = $('realContent').value.trim();
-    if (!c) return $('realHint').textContent = '内容不能为空';
+    if (!c && !realImage) return $('realHint').textContent = '请填写内容或添加图片';
     $('realHint').textContent = '';
     $('realSubmit').disabled = true;
-    const r = await api('/api/admin/post', 'POST', { content: c });
+    const r = await api('/api/admin/post', 'POST', { content: c, image: realImage || undefined });
     $('realSubmit').disabled = false;
     if (r.ok) {
       toast('实名投稿成功');
       $('realContent').value = '';
       $('realCounter').textContent = '0 / 500';
+      clearRealImage();
     } else {
       $('realHint').textContent = r.message || '投稿失败';
     }

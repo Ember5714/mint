@@ -49,6 +49,10 @@ class Config:
     # 管理员头像目录（对外以 /avatars 访问）
     avatar_dir = os.getenv('AVATAR_DIR', os.path.join(data_dir, 'avatars'))
 
+    # 帖子配图目录（对外以 /post-images 访问）
+    post_image_dir = os.getenv('POST_IMAGE_DIR', os.path.join(data_dir, 'post-images'))
+    post_image_max_bytes = 2 * 1024 * 1024
+
     # ACME HTTP-01 验证文件目录（certbot --webroot 指向 data_dir 即可）
     acme_dir = os.getenv('ACME_DIR', os.path.join(data_dir, '.well-known', 'acme-challenge'))
 

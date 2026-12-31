@@ -79,6 +79,23 @@ a:hover { text-decoration: underline; }
 .composer-actions { display: flex; align-items: center; gap: 14px; }
 .hint { font-size: 13px; color: var(--danger); }
 .hint.ok { color: var(--ok); }
+.btn-upload {
+  background: var(--card); color: var(--primary-dark); border: 1px solid var(--line);
+  padding: 11px 16px; font-size: 14px; border-radius: 10px; cursor: pointer; font-weight: 600;
+}
+.btn-upload:hover { background: #eef2ff; border-color: var(--primary); }
+.btn-upload:disabled { opacity: .5; cursor: not-allowed; }
+.image-preview { position: relative; display: inline-block; margin-top: 12px; }
+.image-preview[hidden] { display: none; }
+.image-preview img {
+  display: block; max-width: 160px; max-height: 120px;
+  border-radius: 10px; border: 1px solid var(--line); object-fit: cover;
+}
+.image-remove {
+  position: absolute; top: -8px; right: -8px; width: 22px; height: 22px;
+  border-radius: 50%; border: none; background: rgba(31, 39, 51, .78);
+  color: #fff; font-size: 14px; line-height: 1; cursor: pointer;
+}
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -118,8 +135,12 @@ a:hover { text-decoration: underline; }
 }
 .post-name { font-weight: 600; font-size: 14px; }
 .post-time { margin-left: auto; color: var(--muted); font-size: 12px; }
-.post-content { margin: 0; font-size: 15px; white-space: pre-wrap; word-break: bre
-ak-word; }
+.post-content { margin: 0; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.post-image-wrap { margin-top: 10px; }
+.post-image {
+  display: block; max-width: 100%; max-height: 420px;
+  border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in;
+}
 
 /* ---------- 长文折叠 / 展开 ---------- */
 .clamp-wrap { position: relative; }
@@ -198,6 +219,10 @@ ak-word; }
 .admin-time { color: var(--muted); font-size: 12px; }
 .admin-ip { color: var(--muted); font-size: 12px; font-family: ui-monospace, "Consolas", monospace; }
 .admin-content { margin: 0 0 12px; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.admin-post-image {
+  display: block; max-width: 240px; max-height: 160px; margin: 0 0 12px;
+  border-radius: 10px; border: 1px solid var(--line);
+}
 .admin-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form { display: flex; gap: 8px; flex: 1; }
 .inline-form input {

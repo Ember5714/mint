@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS posts (
   created_at       INTEGER NOT NULL,
   author_username  TEXT,
   author_role      TEXT,
-  author_avatar    TEXT
+  author_avatar    TEXT,
+  image            TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
 CREATE TABLE IF NOT EXISTS blocked_ips (
@@ -76,6 +77,7 @@ def ensure_schema():
     try:
         conn.executescript(_SCHEMA)
         _ensure_pinned_column(conn)
+        _ensure_image_column(conn)
         _ensure_session_version_column(conn)
         # 墙索引依赖 pinned 列，需在补列之后创建
         conn.execute(
@@ -93,6 +95,14 @@ def _ensure_pinned_column(conn):
     if 'pinned' not in cols:
         conn.execute('ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
         print('[db] 已在 posts 表新增 pinned 列（置顶）')
+
+
+def _ensure_image_column(conn):
+    """老库升级：posts 表补 image 列（帖子配图地址）。"""
+    cols = {r['name'] for r in conn.execute('PRAGMA table_info(posts)').fetchall()}
+    if 'image' not in cols:
+        conn.execute("ALTER TABLE posts ADD COLUMN image TEXT NOT NULL DEFAULT ''")
+        print('[db] 已在 posts 表新增 image 列（帖子配图）')
 
 
 def _ensure_session_version_column(conn):

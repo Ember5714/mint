@@ -1,5 +1,6 @@
 """帖子、评论、举报与封禁 IP 的数据访问层（对应旧实现 store.js）。"""
 import math
+import os
 import sqlite3
 import time
 import uuid
@@ -18,6 +19,7 @@ def _row_to_post(row):
         'ip': row['ip'] or '',
         'status': row['status'],
         'pinned': bool(row['pinned']),
+        'image': row['image'] or '',
         'createdAt': row['created_at'],
     }
     if row['author_username']:
@@ -32,7 +34,8 @@ def _row_to_post(row):
 def _public_shape(p):
     """前台可见结构：剥离 IP，仅业务字段 + 可选的作者信息。"""
     base = {'id': p['id'], 'content': p['content'], 'status': p['status'],
-            'pinned': p['pinned'], 'createdAt': p['createdAt']}
+            'pinned': p['pinned'], 'image': p.get('image') or '',
+            'createdAt': p['createdAt']}
     if p.get('author') and p['author'].get('username'):
         base['author'] = p['author']
     return base
@@ -47,19 +50,20 @@ _MS = 1000
 _DAY_MS = 24 * 60 * 60 * _MS
 
 
-def create_post(content, ip, author=None):
+def create_post(content, ip, author=None, image=''):
     is_real = bool(author and author.get('username'))
     now = int(time.time() * _MS)
     status = 'approved' if is_real else ('pending' if config.moderation else 'approved')
     post_id = str(uuid.uuid4())
     conn = get_db()
     conn.execute(
-        'INSERT INTO posts (id, content, ip, status, created_at, author_username, author_role, author_avatar) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO posts (id, content, ip, status, created_at, author_username, author_role, author_avatar, image) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (post_id, str(content or '').strip(), normalize_ip(ip), status, now,
          author.get('username') if is_real else None,
          (author or {}).get('role') or 'admin' if is_real else None,
-         (author or {}).get('avatar') or '' if is_real else None),
+         (author or {}).get('avatar') or '' if is_real else None,
+         str(image or '')),
     )
     conn.commit()
     return _fetch_post(conn, post_id)
@@ -143,15 +147,31 @@ def set_pinned(post_id, pinned):
     return _fetch_post(conn, post_id)
 
 
+def remove_post_image(url):
+    """删除帖子配图文件；路径只取文件名，杜绝目录穿越。"""
+    name = os.path.basename(str(url or ''))
+    if not name or name in ('.', '..'):
+        return
+    try:
+        path = os.path.join(config.post_image_dir, name)
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def delete_post(post_id):
     conn = get_db()
+    row = conn.execute('SELECT image FROM posts WHERE id = ?', (post_id,)).fetchone()
     cur = conn.execute('DELETE FROM posts WHERE id = ?', (post_id,))
     conn.commit()
     if cur.rowcount > 0:
-        # 级联清理该帖子的评论与举报记录
+        # 级联清理该帖子的评论、举报记录与配图文件
         conn.execute('DELETE FROM comments WHERE post_id = ?', (post_id,))
         conn.execute('DELETE FROM reports WHERE post_id = ?', (post_id,))
         conn.commit()
+        if row and row['image']:
+            remove_post_image(row['image'])
     return cur.rowcount > 0
 
 

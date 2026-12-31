@@ -101,7 +101,13 @@
         </label>
         <div class="composer-actions">
           <button type="submit" class="btn btn-primary" id="realSubmit">实名发布</button>
+          <button type="button" class="btn btn-upload" id="realPickImage">添加图片</button>
+          <input type="file" id="realImageInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
           <span class="hint" id="realHint"></span>
+        </div>
+        <div class="image-preview" id="realImagePreview" hidden>
+          <img id="realImagePreviewImg" alt="图片预览" />
+          <button type="button" class="image-remove" id="realImageRemove" title="移除图片">×</button>
         </div>
       </form>
     </section>

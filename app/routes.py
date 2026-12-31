@@ -6,6 +6,7 @@ import uuid
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request, session, send_from_directory
+from werkzeug.exceptions import NotFound
 
 from . import admin_store as admins
 from . import rate_limit as limiter
@@ -34,6 +35,39 @@ def _sniff_image(buf):
     if buf[:4] == b'RIFF' and buf[8:12] == b'WEBP':
         return 'webp'
     return ''
+
+
+def _decode_image_data_url(src):
+    """解析并校验图片 data URL，返回 (bytes, ext)；不合法返回 (None, None)。"""
+    m = _DATA_URL_RE.match(str(src or ''))
+    if not m:
+        return None, None
+    try:
+        buf = base64.b64decode(m.group(2), validate=True)
+    except (ValueError, TypeError):
+        return None, None
+    if not buf:
+        return None, None
+    ext = _sniff_image(buf)
+    if not ext:
+        return None, None
+    return buf, ext
+
+
+def _save_post_image(image_src):
+    """校验并保存投稿配图，返回 (url, error)；error 为可直接 return 的响应元组。"""
+    if not image_src:
+        return '', None
+    buf, ext = _decode_image_data_url(image_src)
+    if not buf:
+        return '', (jsonify({'ok': False, 'message': '仅支持 PNG/JPEG/GIF/WebP 图片'}), 400)
+    if len(buf) > config.post_image_max_bytes:
+        return '', (jsonify({'ok': False, 'message': '图片过大（限 2MB）'}), 413)
+    os.makedirs(config.post_image_dir, exist_ok=True)
+    filename = f'{uuid.uuid4().hex}.{ext}'
+    with open(os.path.join(config.post_image_dir, filename), 'wb') as f:
+        f.write(buf)
+    return f'/post-images/{filename}', None
 
 
 def _remove_avatar_file(url):
@@ -142,10 +176,21 @@ def api_post():
                         'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
 
     content = str(body.get('content') or '').strip()[:config.content_max_len]
-    if not content:
+    image_src = body.get('image') or ''
+    if not content and not image_src:
         return jsonify({'ok': False, 'message': '内容不能为空'}), 400
 
-    post = store.create_post(content, ip)
+    image_url, image_err = _save_post_image(image_src)
+    if image_err:
+        return image_err
+
+    try:
+        post = store.create_post(content, ip, image=image_url)
+    except Exception:
+        # 入库失败时清理已落盘的图片，避免留孤儿文件
+        if image_url:
+            store.remove_post_image(image_url)
+        raise
     limiter.record(ip)
     message = '发布成功，需审核后展示' if config.moderation else '发布成功'
     return jsonify({'ok': True, 'message': message, 'post': _post_created(post)}), 201
@@ -299,10 +344,21 @@ def api_real_post():
         return jsonify({'ok': False, 'message': '账号不存在'}), 401
     body = get_body()
     content = str(body.get('content') or '').strip()[:config.content_max_len]
-    if not content:
+    image_src = body.get('image') or ''
+    if not content and not image_src:
         return jsonify({'ok': False, 'message': '内容不能为空'}), 400
-    post = store.create_post(content, get_client_ip(), {
-        'username': me['username'], 'role': me['role'], 'avatar': me['avatar'] or ''})
+    image_url, image_err = _save_post_image(image_src)
+    if image_err:
+        return image_err
+    try:
+        post = store.create_post(content, get_client_ip(), {
+            'username': me['username'], 'role': me['role'], 'avatar': me['avatar'] or ''},
+            image=image_url)
+    except Exception:
+        # 入库失败时清理已落盘的图片，避免留孤儿文件
+        if image_url:
+            store.remove_post_image(image_url)
+        raise
     return jsonify({'ok': True, 'message': '实名投稿成功', 'post': _post_created(post)}), 201
 
 
@@ -521,6 +577,15 @@ def api_stats():
 @bp.get('/avatars/<path:filename>')
 def serve_avatar(filename):
     return send_from_directory(config.avatar_dir, filename)
+
+
+@bp.get('/post-images/<path:filename>')
+def serve_post_image(filename):
+    try:
+        return send_from_directory(config.post_image_dir, filename)
+    except NotFound:
+        # 不让全局 404 兜底返回首页 HTML，缺失的图片应明确 404
+        return jsonify({'ok': False, 'message': '图片不存在'}), 404
 
 
 # ---------- ACME HTTP-01 验证（证书签发/续期，文件由 certbot 写入数据目录） ----------

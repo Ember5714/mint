@@ -11,12 +11,104 @@
   const list = el('postList');
   const countEl = el('postsCount');
   const pagination = el('pagination');
+  const pickImageBtn = el('pickImageBtn');
+  const imageInput = el('postImageInput');
+  const imagePreview = el('imagePreview');
+  const imagePreviewImg = el('imagePreviewImg');
+  const imageRemoveBtn = el('imageRemoveBtn');
 
   let currentPage = 1;
   const pageSize = 20;
 
   contentInput.addEventListener('input', () => {
     counter.textContent = `${contentInput.value.length} / 500`;
+  });
+
+  // ---------- 投稿配图 ----------
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const MAX_IMAGE_SIDE = 1600;
+  let pendingImage = '';
+
+  function dataUrlBytes(dataUrl) {
+    const idx = dataUrl.indexOf(',');
+    const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : '';
+    return Math.floor(b64.length * 3 / 4);
+  }
+
+  // 小于 2MB 直接使用原图（保留 GIF 动画）；超出则等比缩放到 1600px 并转 JPEG 压缩
+  function prepareImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.onload = () => {
+        const src = String(reader.result || '');
+        if (dataUrlBytes(src) <= MAX_IMAGE_BYTES) { resolve(src); return; }
+        const img = new Image();
+        img.onerror = () => reject(new Error('图片解析失败'));
+        img.onload = () => {
+          let { width, height } = img;
+          const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(width, height));
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          let quality = 0.85;
+          let out = canvas.toDataURL('image/jpeg', quality);
+          while (dataUrlBytes(out) > MAX_IMAGE_BYTES && quality > 0.4) {
+            quality -= 0.1;
+            out = canvas.toDataURL('image/jpeg', quality);
+          }
+          if (dataUrlBytes(out) > MAX_IMAGE_BYTES) reject(new Error('图片过大，请换一张更小的图片'));
+          else resolve(out);
+        };
+        img.src = src;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function clearImage() {
+    pendingImage = '';
+    imageInput.value = '';
+    imagePreviewImg.removeAttribute('src');
+    imagePreview.hidden = true;
+  }
+
+  pickImageBtn.addEventListener('click', () => imageInput.click());
+
+  imageInput.addEventListener('change', async () => {
+    const file = imageInput.files && imageInput.files[0];
+    if (!file) return;
+    hint.classList.remove('ok');
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+      hint.textContent = '仅支持 PNG/JPEG/GIF/WebP 图片';
+      imageInput.value = '';
+      return;
+    }
+    pickImageBtn.disabled = true;
+    hint.textContent = '正在处理图片……';
+    try {
+      pendingImage = await prepareImage(file);
+      imagePreviewImg.src = pendingImage;
+      imagePreview.hidden = false;
+      hint.textContent = '';
+    } catch (err) {
+      pendingImage = '';
+      hint.textContent = err.message || '图片处理失败';
+      imageInput.value = '';
+    } finally {
+      pickImageBtn.disabled = false;
+    }
+  });
+
+  imageRemoveBtn.addEventListener('click', () => {
+    clearImage();
+    hint.textContent = '';
   });
 
   function escapeHtml(s) {
@@ -67,8 +159,11 @@
     }
 
     const safe = escapeHtml(p.content);
+    const imageHtml = p.image
+      ? `<div class="post-image-wrap"><img class="post-image" src="${escapeHtml(p.image)}" alt="投稿图片" loading="lazy"></div>`
+      : '';
     if (p.content.length > LONG_THRESHOLD) {
-      card.innerHTML = `${head}<p class="post-content clamp-text">${safe}</p>`;
+      card.innerHTML = `${head}<p class="post-content clamp-text">${safe}</p>${imageHtml}`;
       // 仅当内容确实被截断到多行时才需要折叠按钮
       const el = card.querySelector('.post-content');
       if (el.scrollHeight > el.clientHeight + 1) {
@@ -89,8 +184,10 @@
         el.classList.remove('clamp-text');
       }
     } else {
-      card.innerHTML = `${head}<p class="post-content">${safe}</p>`;
+      card.innerHTML = `${head}<p class="post-content">${safe}</p>${imageHtml}`;
     }
+    const postImg = card.querySelector('.post-image');
+    if (postImg) postImg.addEventListener('click', () => window.open(postImg.src, '_blank', 'noopener'));
 
     // 工具栏：评论 / 举报
     const toolbar = document.createElement('div');
@@ -387,15 +484,15 @@
   async function doSubmit() {
     try {
       const content = contentInput.value.trim();
-      if (!content) {
-        hint.textContent = '内容不能为空';
+      if (!content && !pendingImage) {
+        hint.textContent = '请填写内容或添加图片';
         return;
       }
       submitBtn.disabled = true;
       const res = await fetch('/api/posts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, agreed: true })
+        body: JSON.stringify({ content, agreed: true, image: pendingImage || undefined })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -408,6 +505,7 @@
       hint.classList.add('ok');
       contentInput.value = '';
       counter.textContent = '0 / 500';
+      clearImage();
       loadPosts(1);
       setTimeout(() => {
         hint.classList.remove('ok');
@@ -426,8 +524,8 @@
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const content = contentInput.value.trim();
-    if (!content) {
-      hint.textContent = '内容不能为空';
+    if (!content && !pendingImage) {
+      hint.textContent = '请填写内容或添加图片';
       return;
     }
     if (!agreedForSubmit) {
