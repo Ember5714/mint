@@ -93,6 +93,7 @@
       if (currentTab.name === 'comments') loadComments(1);
       if (currentTab.name === 'reports') loadReports(1);
       if (currentTab.name === 'ips') loadIps();
+      if (currentTab.name === 'words') loadWords();
       if (currentTab.name === 'stats') loadStats();
       if (currentTab.name === 'profile') initProfile();
       if (currentTab.name === 'users') loadUsers();
@@ -381,6 +382,41 @@
       listEl.appendChild(rowEl);
     });
     updateIpSelectionUI();
+  }
+
+  // ---------- 屏蔽词 ----------
+  $('wordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const word = $('wordInput').value.trim();
+    if (!word) return toast('请输入屏蔽词', true);
+    const r = await api('/api/admin/words', 'POST', { word });
+    if (r.ok) { toast(`已添加屏蔽词：${word}`); $('wordInput').value = ''; loadWords(); }
+    else toast(r.message, true);
+  });
+
+  async function loadWords() {
+    const listEl = $('wordList');
+    listEl.innerHTML = '<p class="empty">加载中……</p>';
+    const r = await api('/api/admin/words', 'GET');
+    if (!r.ok) return;
+    if (!r.words.length) {
+      listEl.innerHTML = '<p class="empty">暂无屏蔽词</p>';
+      return;
+    }
+    listEl.innerHTML = '';
+    r.words.forEach(word => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'admin-row inline-row';
+      rowEl.innerHTML = `
+        <span class="admin-word">${esc(word)}</span>
+        <button class="btn btn-sm">删除</button>
+      `;
+      rowEl.querySelector('button').addEventListener('click', async () => {
+        const dr = await api('/api/admin/words/remove', 'POST', { word });
+        if (dr.ok) { toast('已删除屏蔽词'); loadWords(); } else toast(dr.message, true);
+      });
+      listEl.appendChild(rowEl);
+    });
   }
 
   // ---------- 统计 ----------

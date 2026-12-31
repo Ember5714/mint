@@ -52,6 +52,11 @@
       <div class="posts-head">
         <h3>留言</h3>
         <span class="posts-count" id="postsCount"></span>
+        <form id="searchForm" class="search-form" autocomplete="off">
+          <input type="text" id="searchInput" placeholder="输入留言编号搜索" maxlength="6" />
+          <button type="submit" class="btn btn-sm">搜索</button>
+          <button type="button" class="btn btn-ghost" id="clearSearch" style="display:none">清除</button>
+        </form>
       </div>
       <div id="postList" class="post-list">
         <p class="empty">加载中……</p>

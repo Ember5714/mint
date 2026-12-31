@@ -6,7 +6,7 @@ import time
 import uuid
 
 from .config import config
-from .db import get_db
+from .db import get_db, gen_short_id
 from .iputil import normalize_ip
 
 _VALID_STATUS = ('approved', 'pending', 'hidden')
@@ -15,6 +15,7 @@ _VALID_STATUS = ('approved', 'pending', 'hidden')
 def _row_to_post(row):
     post = {
         'id': row['id'],
+        'shortId': row['short_id'] or '',
         'content': row['content'],
         'ip': row['ip'] or '',
         'status': row['status'],
@@ -33,8 +34,8 @@ def _row_to_post(row):
 
 def _public_shape(p):
     """前台可见结构：剥离 IP，仅业务字段 + 可选的作者信息。"""
-    base = {'id': p['id'], 'content': p['content'], 'status': p['status'],
-            'pinned': p['pinned'], 'image': p.get('image') or '',
+    base = {'id': p['id'], 'shortId': p.get('shortId') or '', 'content': p['content'],
+            'status': p['status'], 'pinned': p['pinned'], 'image': p.get('image') or '',
             'createdAt': p['createdAt']}
     if p.get('author') and p['author'].get('username'):
         base['author'] = p['author']
@@ -56,16 +57,25 @@ def create_post(content, ip, author=None, image=''):
     status = 'approved' if is_real else ('pending' if config.moderation else 'approved')
     post_id = str(uuid.uuid4())
     conn = get_db()
-    conn.execute(
-        'INSERT INTO posts (id, content, ip, status, created_at, author_username, author_role, author_avatar, image) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        (post_id, str(content or '').strip(), normalize_ip(ip), status, now,
-         author.get('username') if is_real else None,
-         (author or {}).get('role') or 'admin' if is_real else None,
-         (author or {}).get('avatar') or '' if is_real else None,
-         str(image or '')),
-    )
-    conn.commit()
+    for _ in range(5):
+        short_id = gen_short_id(conn)
+        try:
+            conn.execute(
+                'INSERT INTO posts (id, short_id, content, ip, status, created_at, '
+                'author_username, author_role, author_avatar, image) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (post_id, short_id, str(content or '').strip(), normalize_ip(ip), status, now,
+                 author.get('username') if is_real else None,
+                 (author or {}).get('role') or 'admin' if is_real else None,
+                 (author or {}).get('avatar') or '' if is_real else None,
+                 str(image or '')),
+            )
+            conn.commit()
+            break
+        except sqlite3.IntegrityError:
+            conn.rollback()
+    else:
+        raise RuntimeError('生成留言标识失败')
     return _fetch_post(conn, post_id)
 
 
@@ -73,13 +83,20 @@ def get_post(post_id):
     return _fetch_post(get_db(), post_id)
 
 
-def list_public(page, page_size):
+def list_public(page, page_size, q=None):
     db = get_db()
-    total = db.execute("SELECT COUNT(*) AS c FROM posts WHERE status = 'approved'").fetchone()['c']
+    q = (q or '').strip().upper()
+    if q:
+        where = "status = 'approved' AND short_id LIKE ?"
+        params = (q + '%',)
+    else:
+        where = "status = 'approved'"
+        params = ()
+    total = db.execute(f'SELECT COUNT(*) AS c FROM posts WHERE {where}', params).fetchone()['c']
     total_pages = max(1, math.ceil(total / page_size))
     rows = db.execute(
-        'SELECT * FROM posts WHERE status = ? ORDER BY pinned DESC, created_at DESC LIMIT ? OFFSET ?',
-        ('approved', page_size, (page - 1) * page_size),
+        f'SELECT * FROM posts WHERE {where} ORDER BY pinned DESC, created_at DESC LIMIT ? OFFSET ?',
+        params + (page_size, (page - 1) * page_size),
     ).fetchall()
     posts = [_public_shape(_row_to_post(r)) for r in rows]
     _attach_comment_counts(db, posts)
@@ -339,6 +356,46 @@ def get_blocked_ips():
     return [r['ip'] for r in rows]
 
 
+# ---------- 屏蔽词 ----------
+
+def get_blocked_words():
+    rows = get_db().execute('SELECT word FROM blocked_words ORDER BY word').fetchall()
+    return [r['word'] for r in rows]
+
+
+def add_blocked_word(word):
+    w = str(word or '').strip()
+    if not w:
+        return False
+    conn = get_db()
+    conn.execute('INSERT OR IGNORE INTO blocked_words (word, created_at) VALUES (?, ?)',
+                 (w, int(time.time() * _MS)))
+    conn.commit()
+    return True
+
+
+def remove_blocked_word(word):
+    w = str(word or '').strip()
+    if not w:
+        return False
+    conn = get_db()
+    cur = conn.execute('DELETE FROM blocked_words WHERE word = ?', (w,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def find_blocked_word(content):
+    """返回内容中命中的第一个屏蔽词（大小写不敏感），未命中返回 ''。"""
+    text = str(content or '').casefold()
+    if not text:
+        return ''
+    for row in get_db().execute('SELECT word FROM blocked_words').fetchall():
+        w = row['word']
+        if w and w.casefold() in text:
+            return w
+    return ''
+
+
 # ---------- 统计 ----------
 
 def get_stats():
@@ -371,5 +428,6 @@ __all__ = ['create_post', 'get_post', 'list_public', 'list_all', 'set_status', '
            'delete_post',
            'list_comments', 'create_comment', 'delete_comment', 'list_all_comments',
            'create_report', 'list_reports', 'resolve_report', 'delete_report', 'open_report_count',
-           'is_blocked', 'add_blocked_ip', 'remove_blocked_ip', 'get_blocked_ips', 'get_stats',
-           'normalize_ip']
+           'is_blocked', 'add_blocked_ip', 'remove_blocked_ip', 'get_blocked_ips',
+           'get_blocked_words', 'add_blocked_word', 'remove_blocked_word', 'find_blocked_word',
+           'get_stats', 'normalize_ip']

@@ -70,6 +70,16 @@ def _save_post_image(image_src):
     return f'/post-images/{filename}', None
 
 
+def _blocked_content_error(content):
+    """内容命中屏蔽词时返回可直接 return 的 400 响应，否则返回 None。
+
+    提示不透露具体命中的词，避免被用来探测屏蔽词库。
+    """
+    if store.find_blocked_word(content):
+        return jsonify({'ok': False, 'message': '内容包含屏蔽词，请修改后重试'}), 400
+    return None
+
+
 def _remove_avatar_file(url):
     name = os.path.basename(str(url or ''))
     if not name or name in ('.', '..'):
@@ -158,7 +168,8 @@ def _post_created(post):
 def api_posts():
     page = int_arg('page', 1)
     page_size = int_arg('pageSize', 20, 1, 50)
-    data = store.list_public(page, page_size)
+    q = request.args.get('q') or ''
+    data = store.list_public(page, page_size, q=q)
     data['rows'] = [_post_created(r) for r in data['rows']]
     return jsonify({'ok': True, **data})
 
@@ -179,6 +190,10 @@ def api_post():
     image_src = body.get('image') or ''
     if not content and not image_src:
         return jsonify({'ok': False, 'message': '内容不能为空'}), 400
+
+    blocked_err = _blocked_content_error(content)
+    if blocked_err:
+        return blocked_err
 
     image_url, image_err = _save_post_image(image_src)
     if image_err:
@@ -218,6 +233,9 @@ def api_comment(post_id):
     content = str(body.get('content') or '').strip()[:config.content_max_len]
     if not content:
         return jsonify({'ok': False, 'message': '内容不能为空'}), 400
+    blocked_err = _blocked_content_error(content)
+    if blocked_err:
+        return blocked_err
     comment = store.create_comment(post_id, content, ip)
     limiter.comment_limiter.record(ip)
     return jsonify({'ok': True, 'message': '评论成功', 'comment': comment}), 201
@@ -347,6 +365,9 @@ def api_real_post():
     image_src = body.get('image') or ''
     if not content and not image_src:
         return jsonify({'ok': False, 'message': '内容不能为空'}), 400
+    blocked_err = _blocked_content_error(content)
+    if blocked_err:
+        return blocked_err
     image_url, image_err = _save_post_image(image_src)
     if image_err:
         return image_err
@@ -562,6 +583,35 @@ def api_ips_batch_unblock():
         store.remove_blocked_ip(ip)
         limiter.clear(ip)
     return jsonify({'ok': True, 'count': len(ips)})
+
+
+# ---------- 屏蔽词 ----------
+
+@bp.get('/api/admin/words')
+@require_auth
+def api_words():
+    return jsonify({'ok': True, 'words': store.get_blocked_words()})
+
+
+@bp.post('/api/admin/words')
+@require_auth
+def api_word_add():
+    word = str((get_body() or {}).get('word') or '').strip()
+    if not word:
+        return jsonify({'ok': False, 'message': '屏蔽词不能为空'}), 400
+    if len(word) > 50:
+        return jsonify({'ok': False, 'message': '屏蔽词最长 50 个字符'}), 400
+    store.add_blocked_word(word)
+    return jsonify({'ok': True, 'word': word})
+
+
+@bp.post('/api/admin/words/remove')
+@require_auth
+def api_word_remove():
+    word = str((get_body() or {}).get('word') or '').strip()
+    if not word or not store.remove_blocked_word(word):
+        return jsonify({'ok': False, 'message': '屏蔽词不存在'}), 404
+    return jsonify({'ok': True})
 
 
 # ---------- 统计 ----------

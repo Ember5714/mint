@@ -1,6 +1,7 @@
 """SQLite 连接管理、建表与种子数据。"""
 import json
 import os
+import random
 import sqlite3
 import uuid
 from datetime import datetime
@@ -21,11 +22,16 @@ CREATE TABLE IF NOT EXISTS posts (
   author_username  TEXT,
   author_role      TEXT,
   author_avatar    TEXT,
-  image            TEXT NOT NULL DEFAULT ''
+  image            TEXT NOT NULL DEFAULT '',
+  short_id         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
 CREATE TABLE IF NOT EXISTS blocked_ips (
   ip TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS blocked_words (
+  word       TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS admins (
   username        TEXT PRIMARY KEY,
@@ -79,6 +85,7 @@ def ensure_schema():
         _ensure_pinned_column(conn)
         _ensure_image_column(conn)
         _ensure_session_version_column(conn)
+        _ensure_short_id_column(conn)
         # 墙索引依赖 pinned 列，需在补列之后创建
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_posts_wall ON posts(status, pinned DESC, created_at DESC)')
@@ -111,6 +118,36 @@ def _ensure_session_version_column(conn):
     if 'session_version' not in cols:
         conn.execute('ALTER TABLE admins ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0')
         print('[db] 已在 admins 表新增 session_version 列（会话吊销）')
+
+
+# 留言标识：6 位易读大写字母数字，去掉易混淆的 I/O/0/1，便于口头/输入搜索
+SHORT_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+SHORT_ID_LEN = 6
+
+
+def gen_short_id(conn=None):
+    """生成一个当前未占用的短标识；conn 为空时不查重（仅生成随机串）。"""
+    while True:
+        sid = ''.join(random.choice(SHORT_ID_ALPHABET) for _ in range(SHORT_ID_LEN))
+        if conn is None:
+            return sid
+        if conn.execute('SELECT 1 FROM posts WHERE short_id = ?', (sid,)).fetchone() is None:
+            return sid
+
+
+def _ensure_short_id_column(conn):
+    """老库升级：posts 表补 short_id 列，为历史帖子回填唯一标识并建唯一索引。"""
+    cols = {r['name'] for r in conn.execute('PRAGMA table_info(posts)').fetchall()}
+    if 'short_id' not in cols:
+        conn.execute("ALTER TABLE posts ADD COLUMN short_id TEXT NOT NULL DEFAULT ''")
+        print('[db] 已在 posts 表新增 short_id 列（留言标识）')
+    empty = conn.execute("SELECT id FROM posts WHERE short_id = ''").fetchall()
+    for r in empty:
+        conn.execute('UPDATE posts SET short_id = ? WHERE id = ?',
+                     (gen_short_id(conn), r['id']))
+    if empty:
+        print(f'[db] 已为 {len(empty)} 条历史帖子补齐留言标识')
+    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_short_id ON posts(short_id)')
 
 
 def _seed_super_admin(conn):

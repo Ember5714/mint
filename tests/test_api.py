@@ -213,6 +213,61 @@ check('取消置顶', r.status_code == 200 and body(r)['pinned'] is False)
 r = c.patch('/api/admin/posts/nope/pin', json={'pinned': True})
 check('置顶不存在 404', r.status_code == 404)
 
+# 20. 留言标识 shortId：每条留言带唯一编号，可按编号搜索
+r = c.post('/api/admin/post', json={'content': '标识测试帖A'})
+d = body(r)
+sid = d['post'].get('shortId', '')
+check('实名帖生成标识', r.status_code == 201 and len(sid) == 6, json.dumps(d, ensure_ascii=False))
+r = c.post('/api/admin/post', json={'content': '标识测试帖B'})
+sid2 = body(r)['post'].get('shortId', '')
+check('标识互不重复', sid != sid2 and len(sid2) == 6)
+r = c.get(f'/api/posts?page=1&pageSize=5&q={sid}')
+rows = body(r)['rows']
+check('按标识搜索命中', r.status_code == 200 and len(rows) == 1 and rows[0]['shortId'] == sid,
+      json.dumps(body(r), ensure_ascii=False))
+r = c.get(f'/api/posts?page=1&pageSize=5&q={sid.lower()}')
+check('标识搜索大小写不敏感', any(x['shortId'] == sid for x in body(r)['rows']))
+r = c.get('/api/posts?page=1&pageSize=5&q=ZZZZZZ')
+check('搜索不存在标识返回空', body(r)['total'] == 0 and body(r)['rows'] == [])
+check('前台列表含 shortId', all(len(x['shortId']) == 6 for x in c.get('/api/posts?page=1&pageSize=5').get_json()['rows']))
+
+# 21. 屏蔽词：管理端增删查 + 投稿/评论拦截 + 大小写不敏感
+r = c.post('/api/admin/words', json={'word': '违禁词'})
+check('添加屏蔽词', r.status_code == 200 and body(r)['ok'], json.dumps(body(r), ensure_ascii=False))
+r = c.get('/api/admin/words')
+check('屏蔽词列表', '违禁词' in body(r)['words'])
+r = c.post('/api/admin/words', json={'word': '  '})
+check('空屏蔽词被拒 400', r.status_code == 400)
+w_c = app.test_client()
+r = w_c.post('/api/posts', json={'content': '这里包含违禁词哦', 'agreed': True},
+             environ_base={'REMOTE_ADDR': '10.0.0.31'})
+check('投稿含屏蔽词被拒 400', r.status_code == 400 and '屏蔽词' in body(r)['message']
+      and '违禁词' not in body(r)['message'],
+      json.dumps(body(r), ensure_ascii=False))
+r = w_c.post('/api/posts', json={'content': '正常内容测试', 'agreed': True},
+             environ_base={'REMOTE_ADDR': '10.0.0.31'})
+check('被拒后仍可正常投稿', r.status_code == 201, json.dumps(body(r), ensure_ascii=False))
+target = body(r)['post']['id'] if r.status_code == 201 else ''
+r = w_c.post(f'/api/posts/{target}/comments', json={'content': '评论含违禁词'},
+             environ_base={'REMOTE_ADDR': '10.0.0.31'})
+check('评论含屏蔽词被拒 400', r.status_code == 400 and '屏蔽词' in body(r)['message'],
+      json.dumps(body(r), ensure_ascii=False))
+r = c.post('/api/admin/post', json={'content': '实名帖含违禁词'})
+check('实名投稿含屏蔽词被拒 400', r.status_code == 400 and '屏蔽词' in body(r)['message'],
+      json.dumps(body(r), ensure_ascii=False))
+r = c.post('/api/admin/words', json={'word': 'BadWord'})
+check('添加英文屏蔽词', r.status_code == 200)
+r = c.post('/api/admin/post', json={'content': 'this is badword test'})
+check('英文屏蔽词大小写不敏感', r.status_code == 400, str(r.status_code))
+r = c.post('/api/admin/words/remove', json={'word': '违禁词'})
+check('删除屏蔽词', r.status_code == 200 and body(r)['ok'])
+r = c.post('/api/admin/words/remove', json={'word': 'BadWord'})
+check('删除英文屏蔽词', r.status_code == 200)
+r = c.post('/api/admin/words/remove', json={'word': '不存在词'})
+check('删除不存在屏蔽词 404', r.status_code == 404)
+r = c.get('/api/admin/words')
+check('删除后屏蔽词列表为空', body(r)['words'] == [])
+
 # 99. 登出后 401
 r = c.post('/api/admin/logout')
 r = c.get('/api/admin/me')

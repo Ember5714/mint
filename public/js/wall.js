@@ -11,6 +11,9 @@
   const list = el('postList');
   const countEl = el('postsCount');
   const pagination = el('pagination');
+  const searchForm = el('searchForm');
+  const searchInput = el('searchInput');
+  const clearSearch = el('clearSearch');
   const pickImageBtn = el('pickImageBtn');
   const imageInput = el('postImageInput');
   const imagePreview = el('imagePreview');
@@ -18,7 +21,8 @@
   const imageRemoveBtn = el('imageRemoveBtn');
 
   let currentPage = 1;
-  const pageSize = 20;
+  let currentQuery = '';
+  const pageSize = 5;
 
   contentInput.addEventListener('input', () => {
     counter.textContent = `${contentInput.value.length} / 500`;
@@ -156,6 +160,9 @@
     const card = document.createElement('article');
     card.className = 'post card' + (p.pinned ? ' pinned' : '');
     const pin = p.pinned ? '<span class="badge badge-pin">顶</span>' : '';
+    const shortIdHtml = p.shortId
+      ? `<span class="post-shortid" title="留言编号（可搜索）">#${escapeHtml(p.shortId)}</span>`
+      : '';
     let head;
     if (p.author && p.author.username) {
       const isSuper = p.author.role === 'super';
@@ -167,6 +174,7 @@
         <div class="post-head">
           ${avatar}
           <span class="post-author">${escapeHtml(p.author.username)}${badge}</span>
+          ${shortIdHtml}
           <span class="post-time">${timeAgo(p.createdAt)}</span>
           ${pin}
         </div>`;
@@ -174,6 +182,7 @@
       head = `
         <div class="post-head">
           <span class="post-avatar">匿</span>
+          ${shortIdHtml}
           <span class="post-time">${timeAgo(p.createdAt)}</span>
           ${pin}
         </div>`;
@@ -366,12 +375,16 @@
     currentPage = page;
     list.innerHTML = '';
     try {
-      const res = await fetch(`/api/posts?page=${page}&pageSize=${pageSize}`);
+      const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (currentQuery) qs.set('q', currentQuery);
+      const res = await fetch(`/api/posts?${qs.toString()}`);
       const data = await res.json();
       if (!data.ok) throw new Error(data.message || '加载失败');
       countEl.textContent = `共 ${data.total} 条`;
       if (!data.rows.length) {
-        list.innerHTML = '<p class="empty">这里还空空的，快来写下第一条留言吧～</p>';
+        list.innerHTML = currentQuery
+          ? '<p class="empty">没有找到该编号的留言，请检查后重试。</p>'
+          : '<p class="empty">这里还空空的，快来写下第一条留言吧～</p>';
         pagination.innerHTML = '';
         return;
       }
@@ -408,6 +421,21 @@
     nextBtn.addEventListener('click', () => loadPosts(currentPage + 1));
     pagination.appendChild(nextBtn);
   }
+
+  // ---------- 按留言编号搜索 ----------
+  searchForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    currentQuery = searchInput.value.trim().toUpperCase();
+    clearSearch.style.display = currentQuery ? '' : 'none';
+    loadPosts(1);
+  });
+
+  clearSearch.addEventListener('click', () => {
+    searchInput.value = '';
+    currentQuery = '';
+    clearSearch.style.display = 'none';
+    loadPosts(1);
+  });
 
   // ---------- 用户协议（每次投稿前都必须完整阅读） ----------
   const agreeMask = el('agreeMask');
@@ -506,6 +534,11 @@
       contentInput.value = '';
       counter.textContent = '0 / 500';
       clearImage();
+      if (currentQuery) {
+        currentQuery = '';
+        searchInput.value = '';
+        clearSearch.style.display = 'none';
+      }
       loadPosts(1);
       setTimeout(() => {
         hint.classList.remove('ok');
