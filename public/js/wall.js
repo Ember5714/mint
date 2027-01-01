@@ -136,6 +136,46 @@
     return d.innerHTML;
   }
 
+  // 内容里出现 "67" 时，让这两个数字来回上下摆动（在已转义的 HTML 上替换，安全）
+  function animate67(escaped) {
+    return escaped.replace(/67/g,
+      '<span class="num-67"><span class="d6">6</span><span class="d7">7</span></span>');
+  }
+
+  // ---------- mj 抖音彩蛋特效 ----------
+  const MJ_RE = /mj/i;
+
+  // 内容里的 mj（不区分大小写）高亮为发光渐变文字（在已转义的 HTML 上替换，安全）
+  function highlightMJ(escaped) {
+    return escaped.replace(/mj/gi, m => `<span class="mj-text">${m}</span>`);
+  }
+
+  let mjEffectPlaying = false;
+  let mjAnimIndex = 0;
+  // 抖音原版「蜘蛛侠 MJ」彩蛋动画（透明背景 WebP，两段交替播放）
+  const MJ_ANIM_SOURCES = ['/img/mj-spider-1.webp', '/img/mj-spider-2.webp'];
+  MJ_ANIM_SOURCES.forEach(src => { const img = new Image(); img.src = src; });
+
+  // 触发一次原版彩蛋动画：吊丝出场 / 荡秋千送爱心，各约 3 秒，同一时间只播一个
+  function playMJEffect() {
+    if (mjEffectPlaying) return;
+    mjEffectPlaying = true;
+    const overlay = document.createElement('div');
+    overlay.className = 'mj-effect';
+    overlay.setAttribute('aria-hidden', 'true');
+    const anim = document.createElement('img');
+    anim.className = 'mj-anim';
+    anim.alt = '';
+    anim.src = MJ_ANIM_SOURCES[mjAnimIndex % MJ_ANIM_SOURCES.length];
+    mjAnimIndex += 1;
+    overlay.appendChild(anim);
+    document.body.appendChild(overlay);
+    setTimeout(() => {
+      overlay.remove();
+      mjEffectPlaying = false;
+    }, 3000);
+  }
+
   function timeAgo(ts) {
     const diff = Date.now() - ts;
     const m = Math.floor(diff / 60000);
@@ -203,7 +243,8 @@
         </div>`;
     }
 
-    const safe = escapeHtml(p.content);
+    const safe = animate67(highlightMJ(escapeHtml(p.content)));
+    if (MJ_RE.test(p.content)) playMJEffect();
     const imageHtml = p.image
       ? `<div class="post-image-wrap"><img class="post-image" src="${escapeHtml(p.image)}" alt="投稿图片" loading="lazy"></div>`
       : '';
@@ -263,7 +304,7 @@
           item.className = 'comment';
           const content = document.createElement('p');
           content.className = 'comment-content';
-          content.textContent = c.content;
+          content.innerHTML = highlightMJ(escapeHtml(c.content));
           const time = document.createElement('span');
           time.className = 'comment-time';
           time.textContent = timeAgo(c.createdAt);
@@ -273,6 +314,7 @@
         });
       }
       box.appendChild(list);
+      if (data.comments.some(c => MJ_RE.test(c.content))) playMJEffect();
 
       const form = document.createElement('form');
       form.className = 'comment-form';

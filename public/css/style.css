@@ -480,3 +480,42 @@ a:hover { text-decoration: underline; }
 altcha-widget { display: block; max-width: 100%; }
 .comment-form { flex-wrap: wrap; }
 .comment-form altcha-widget { flex: 0 0 100%; margin-top: 6px; }
+
+/* ---------- 内容中的 67 摆动动画 ---------- */
+.num-67 { display: inline-block; white-space: nowrap; }
+.num-67 .d6, .num-67 .d7 {
+  display: inline-block;
+  animation: bounce67 .7s ease-in-out infinite alternate;
+}
+.num-67 .d7 { animation-delay: -0.35s; }
+@keyframes bounce67 {
+  from { transform: translateY(0); }
+  to { transform: translateY(-4px); }
+}
+
+/* ---------- mj 抖音风特效 ---------- */
+.mj-text {
+  display: inline-block; font-weight: 700; letter-spacing: .5px;
+  background: linear-gradient(135deg, #25f4ee, #fe2c55);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: mjTextPulse 1.1s ease-in-out infinite alternate;
+}
+@keyframes mjTextPulse {
+  from { transform: scale(1); filter: brightness(1); }
+  to { transform: scale(1.14); filter: brightness(1.4); }
+}
+.mj-effect {
+  position: fixed; inset: 0; z-index: 999; pointer-events: none; overflow: hidden;
+}
+/* 抖音原版蜘蛛侠 MJ 彩蛋动画：竖版原画（300×527）居中播放 */
+.mj-anim {
+  position: absolute; left: 50%; top: 50%;
+  height: min(60vh, 527px); width: auto;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 10px 26px rgba(0, 0, 0, .3));
+  animation: mjAnimPop .25s ease-out;
+}
+@keyframes mjAnimPop {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(.88); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
