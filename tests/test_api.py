@@ -1,8 +1,10 @@
 import base64
 import json
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 
 # 用临时目录隔离数据库与头像，避免污染真实数据；同时支持从任意目录运行
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -296,6 +298,53 @@ r = anon.get('/api/altcha/challenge')
 d = body(r) or {}
 check('ALTCHA challenge 接口', r.status_code == 200 and 'parameters' in d and 'signature' in d,
       json.dumps(d, ensure_ascii=False))
+
+# 23. 并发：同 IP 同时发帖，原子限流只允许一条成功
+_barrier = threading.Barrier(2)
+_results = []
+
+
+def _post_concurrently():
+    cl = app.test_client()
+    _barrier.wait()
+    resp = cl.post('/api/posts', json={'content': '并发限流测试', 'agreed': True, 'altcha': ALTCHA},
+                   environ_base={'REMOTE_ADDR': '10.0.0.51'})
+    _results.append(resp.status_code)
+
+
+_t1 = threading.Thread(target=_post_concurrently)
+_t2 = threading.Thread(target=_post_concurrently)
+_t1.start()
+_t2.start()
+_t1.join()
+_t2.join()
+check('并发发帖只成功一条', sorted(_results) == [201, 429], str(_results))
+
+# 24. 批量删除：单事务级联清理评论与举报，无孤儿数据
+_pb = c.post('/api/admin/post', json={'content': '批量删除级联测试'}).get_json()['post']
+_cl = app.test_client()
+r = _cl.post(f"/api/posts/{_pb['id']}/comments", json={'content': '级联评论', 'altcha': ALTCHA},
+             environ_base={'REMOTE_ADDR': '10.0.0.52'})
+comment_ok = r.status_code == 201
+r = _cl.post(f"/api/posts/{_pb['id']}/report", json={'reason': '测试'},
+             environ_base={'REMOTE_ADDR': '10.0.0.53'})
+report_ok = r.status_code == 201
+r = c.post('/api/admin/posts/batch', json={'op': 'delete', 'ids': [_pb['id']]})
+_db = sqlite3.connect(os.environ['DB_FILE'])
+_c_left = _db.execute('SELECT COUNT(*) FROM comments WHERE post_id = ?', (_pb['id'],)).fetchone()[0]
+_r_left = _db.execute('SELECT COUNT(*) FROM reports WHERE post_id = ?', (_pb['id'],)).fetchone()[0]
+_db.close()
+check('批量删除级联清理', comment_ok and report_ok and body(r)['count'] == 1
+      and _c_left == 0 and _r_left == 0,
+      f'comment_ok={comment_ok} report_ok={report_ok} count={body(r)} left={_c_left}/{_r_left}')
+
+# 25. 管理员重名：靠主键唯一约束返回 400 而非 500
+r = c.post('/api/admin/users', json={'username': 'dupuser', 'password': 'pass123'})
+check('创建管理员', r.status_code == 201)
+r = c.post('/api/admin/users', json={'username': 'dupuser', 'password': 'pass123'})
+check('重名管理员被拒 400', r.status_code == 400 and '已存在' in (body(r) or {}).get('message', ''),
+      json.dumps(body(r), ensure_ascii=False))
+c.delete('/api/admin/users/dupuser')
 
 # 99. 登出后 401
 r = c.post('/api/admin/logout')

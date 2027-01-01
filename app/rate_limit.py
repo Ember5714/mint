@@ -59,8 +59,12 @@ def _sweep(now):
     _evict_oldest(_last_post_at, _MAX_KEYS)
 
 
-def check(ip):
-    """返回 {ok: True} 或 {ok: False, message, retryAfterMs}。"""
+def try_acquire(ip):
+    """原子完成「检查 + 占用名额」：并发请求中只有一个能占到位置。
+
+    返回 {'ok': True, 'token': ...} 或 {'ok': False, 'message', 'retryAfterMs'}；
+    业务校验或写库失败时可调用 release(token) 撤销占用（不消耗限额）。
+    """
     if not ip:
         return {'ok': False, 'message': '无法识别客户端 IP'}
     if store.is_blocked(ip):
@@ -79,15 +83,28 @@ def check(ip):
             return {'ok': False,
                     'message': f'今天已发布 {config.daily_limit} 条，达到每日上限',
                     'retryAfterMs': max(0, window_end - now)}
-        return {'ok': True}
-
-
-def record(ip):
-    now = int(time.time() * 1000)
-    with _LOCK:
         _last_post_at[ip] = now
         _recent_posts.setdefault(ip, []).append(now)
         _sweep(now)
+        return {'ok': True, 'token': (ip, now, last)}
+
+
+def release(token):
+    """撤销一次 try_acquire 的占用（业务失败时调用，不消耗限额）。"""
+    if not token:
+        return
+    ip, ts, prev_last = token
+    with _LOCK:
+        arr = _recent_posts.get(ip)
+        if arr:
+            if arr[-1] == ts:
+                arr.pop()
+            if not arr:
+                _recent_posts.pop(ip, None)
+        if prev_last is None:
+            _last_post_at.pop(ip, None)
+        else:
+            _last_post_at[ip] = prev_last
 
 
 def clear(ip):
@@ -117,7 +134,8 @@ class _ActionLimiter:
             self._recent.pop(ip, None)
         return kept
 
-    def check(self, ip):
+    def try_acquire(self, ip):
+        """原子完成「检查 + 占用名额」，语义与模块级 try_acquire 相同。"""
         if not ip:
             return {'ok': False, 'message': '无法识别客户端 IP'}
         if store.is_blocked(ip):
@@ -134,16 +152,29 @@ class _ActionLimiter:
                 return {'ok': False,
                         'message': f'今日操作已达上限（{self.daily_limit} 次）',
                         'retryAfterMs': max(0, oldest + _DAY_MS - now)}
-            return {'ok': True}
-
-    def record(self, ip):
-        now = int(time.time() * 1000)
-        with self._lock:
             self._last[ip] = now
             self._recent.setdefault(ip, []).append(now)
             if len(self._recent) > _MAX_KEYS or len(self._last) > _MAX_KEYS:
                 _evict_oldest(self._recent, _MAX_KEYS)
                 _evict_oldest(self._last, _MAX_KEYS)
+            return {'ok': True, 'token': (ip, now, last)}
+
+    def release(self, token):
+        """撤销一次 try_acquire 的占用（业务失败时调用，不消耗限额）。"""
+        if not token:
+            return
+        ip, ts, prev_last = token
+        with self._lock:
+            arr = self._recent.get(ip)
+            if arr:
+                if arr[-1] == ts:
+                    arr.pop()
+                if not arr:
+                    self._recent.pop(ip, None)
+            if prev_last is None:
+                self._last.pop(ip, None)
+            else:
+                self._last[ip] = prev_last
 
     def clear(self, ip):
         with self._lock:

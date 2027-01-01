@@ -220,38 +220,44 @@ def api_post():
     ip = get_client_ip()
     if body.get('agreed') is not True:
         return jsonify({'ok': False, 'message': '请先阅读并同意《校园墙用户协议》'}), 400
-    blocked = limiter.check(ip)
-    if not blocked['ok']:
-        return jsonify({'ok': False, 'message': blocked['message'],
-                        'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
-
-    altcha_err = _altcha_error(body.get('altcha'))
-    if altcha_err:
-        return altcha_err
-
-    content = str(body.get('content') or '').strip()[:config.content_max_len]
-    image_src = body.get('image') or ''
-    if not content and not image_src:
-        return jsonify({'ok': False, 'message': '内容不能为空'}), 400
-
-    blocked_err = _blocked_content_error(content)
-    if blocked_err:
-        return blocked_err
-
-    image_url, image_err = _save_post_image(image_src)
-    if image_err:
-        return image_err
-
+    # 原子完成「检查 + 占用名额」：并发请求中只有一个能占到位置
+    gate = limiter.try_acquire(ip)
+    if not gate['ok']:
+        return jsonify({'ok': False, 'message': gate['message'],
+                        'retryAfterMs': gate.get('retryAfterMs', 0)}), 429
+    done = False
     try:
-        post = store.create_post(content, ip, image=image_url)
-    except Exception:
-        # 入库失败时清理已落盘的图片，避免留孤儿文件
-        if image_url:
-            store.remove_post_image(image_url)
-        raise
-    limiter.record(ip)
-    message = '发布成功，需审核后展示' if config.moderation else '发布成功'
-    return jsonify({'ok': True, 'message': message, 'post': _post_created(post)}), 201
+        altcha_err = _altcha_error(body.get('altcha'))
+        if altcha_err:
+            return altcha_err
+
+        content = str(body.get('content') or '').strip()[:config.content_max_len]
+        image_src = body.get('image') or ''
+        if not content and not image_src:
+            return jsonify({'ok': False, 'message': '内容不能为空'}), 400
+
+        blocked_err = _blocked_content_error(content)
+        if blocked_err:
+            return blocked_err
+
+        image_url, image_err = _save_post_image(image_src)
+        if image_err:
+            return image_err
+
+        try:
+            post = store.create_post(content, ip, image=image_url)
+        except Exception:
+            # 入库失败时清理已落盘的图片，避免留孤儿文件
+            if image_url:
+                store.remove_post_image(image_url)
+            raise
+        done = True
+        message = '发布成功，需审核后展示' if config.moderation else '发布成功'
+        return jsonify({'ok': True, 'message': message, 'post': _post_created(post)}), 201
+    finally:
+        # 未成功提交时撤销名额占用，失败请求不消耗发帖额度
+        if not done:
+            limiter.release(gate.get('token'))
 
 
 # ---------- 前台：评论 ----------
@@ -267,24 +273,31 @@ def api_comments(post_id):
 def api_comment(post_id):
     body = get_body()
     ip = get_client_ip()
-    blocked = limiter.comment_limiter.check(ip)
-    if not blocked['ok']:
-        return jsonify({'ok': False, 'message': blocked['message'],
-                        'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
-    altcha_err = _altcha_error(body.get('altcha'))
-    if altcha_err:
-        return altcha_err
-    if not store.get_post(post_id):
-        return jsonify({'ok': False, 'message': '帖子不存在'}), 404
-    content = str(body.get('content') or '').strip()[:config.content_max_len]
-    if not content:
-        return jsonify({'ok': False, 'message': '内容不能为空'}), 400
-    blocked_err = _blocked_content_error(content)
-    if blocked_err:
-        return blocked_err
-    comment = store.create_comment(post_id, content, ip)
-    limiter.comment_limiter.record(ip)
-    return jsonify({'ok': True, 'message': '评论成功', 'comment': comment}), 201
+    # 原子完成「检查 + 占用名额」：并发请求中只有一个能占到位置
+    gate = limiter.comment_limiter.try_acquire(ip)
+    if not gate['ok']:
+        return jsonify({'ok': False, 'message': gate['message'],
+                        'retryAfterMs': gate.get('retryAfterMs', 0)}), 429
+    done = False
+    try:
+        altcha_err = _altcha_error(body.get('altcha'))
+        if altcha_err:
+            return altcha_err
+        if not store.get_post(post_id):
+            return jsonify({'ok': False, 'message': '帖子不存在'}), 404
+        content = str(body.get('content') or '').strip()[:config.content_max_len]
+        if not content:
+            return jsonify({'ok': False, 'message': '内容不能为空'}), 400
+        blocked_err = _blocked_content_error(content)
+        if blocked_err:
+            return blocked_err
+        comment = store.create_comment(post_id, content, ip)
+        done = True
+        return jsonify({'ok': True, 'message': '评论成功', 'comment': comment}), 201
+    finally:
+        # 未成功提交时撤销名额占用，失败请求不消耗评论额度
+        if not done:
+            limiter.comment_limiter.release(gate.get('token'))
 
 
 # ---------- 前台：举报 ----------
@@ -293,18 +306,24 @@ def api_comment(post_id):
 def api_report(post_id):
     body = get_body()
     ip = get_client_ip()
-    blocked = limiter.report_limiter.check(ip)
-    if not blocked['ok']:
-        return jsonify({'ok': False, 'message': blocked['message'],
-                        'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
-    if not store.get_post(post_id):
-        return jsonify({'ok': False, 'message': '帖子不存在'}), 404
-    reason = str(body.get('reason') or '').strip()[:200]
-    report = store.create_report(post_id, reason, ip)
-    if report is None:
-        return jsonify({'ok': False, 'message': '你已经举报过这条帖子'}), 400
-    limiter.report_limiter.record(ip)
-    return jsonify({'ok': True, 'message': '举报成功，管理员会尽快处理'}), 201
+    gate = limiter.report_limiter.try_acquire(ip)
+    if not gate['ok']:
+        return jsonify({'ok': False, 'message': gate['message'],
+                        'retryAfterMs': gate.get('retryAfterMs', 0)}), 429
+    done = False
+    try:
+        if not store.get_post(post_id):
+            return jsonify({'ok': False, 'message': '帖子不存在'}), 404
+        reason = str(body.get('reason') or '').strip()[:200]
+        report = store.create_report(post_id, reason, ip)
+        if report is None:
+            return jsonify({'ok': False, 'message': '你已经举报过这条帖子'}), 400
+        done = True
+        return jsonify({'ok': True, 'message': '举报成功，管理员会尽快处理'}), 201
+    finally:
+        # 未成功提交时撤销名额占用，失败请求不消耗举报额度
+        if not done:
+            limiter.report_limiter.release(gate.get('token'))
 
 
 # ---------- 登录 / 登出 / 登录态 ----------
@@ -525,10 +544,10 @@ def api_admin_posts_batch():
         return jsonify({'ok': False, 'message': '未选择任何帖子'}), 400
     if op in ('approve', 'hidden', 'pending'):
         status = 'approved' if op == 'approve' else op
-        count = sum(1 for pid in id_list if store.set_status(pid, status))
+        count = store.set_status_many(id_list, status)
         return jsonify({'ok': True, 'op': op, 'status': status, 'count': count})
     if op == 'delete':
-        count = sum(1 for pid in id_list if store.delete_post(pid))
+        count = store.delete_posts(id_list)
         return jsonify({'ok': True, 'op': op, 'count': count})
     return jsonify({'ok': False, 'message': '无效的批量操作'}), 400
 
@@ -628,10 +647,11 @@ def api_ips_batch_unblock():
         return jsonify({'ok': False, 'message': '未选择任何有效 IP'}), 400
     if len(ips) > 200:
         return jsonify({'ok': False, 'message': '单次最多操作 200 个'}), 400
-    for ip in ips:
-        store.remove_blocked_ip(ip)
+    unique = list(dict.fromkeys(ips))
+    store.remove_blocked_ips(unique)
+    for ip in unique:
         limiter.clear(ip)
-    return jsonify({'ok': True, 'count': len(ips)})
+    return jsonify({'ok': True, 'count': len(unique)})
 
 
 # ---------- 屏蔽词 ----------

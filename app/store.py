@@ -177,19 +177,50 @@ def remove_post_image(url):
         pass
 
 
-def delete_post(post_id):
+def set_status_many(post_ids, status):
+    """批量设置帖子状态（单事务，原子生效）。返回实际更新的帖子数。"""
+    if status not in _VALID_STATUS:
+        return 0
+    ids = [str(pid) for pid in post_ids if pid]
+    if not ids:
+        return 0
     conn = get_db()
-    row = conn.execute('SELECT image FROM posts WHERE id = ?', (post_id,)).fetchone()
-    cur = conn.execute('DELETE FROM posts WHERE id = ?', (post_id,))
+    placeholders = ','.join('?' for _ in ids)
+    cur = conn.execute(
+        f'UPDATE posts SET status = ? WHERE id IN ({placeholders})',
+        [status] + ids,
+    )
     conn.commit()
-    if cur.rowcount > 0:
-        # 级联清理该帖子的评论、举报记录与配图文件
-        conn.execute('DELETE FROM comments WHERE post_id = ?', (post_id,))
-        conn.execute('DELETE FROM reports WHERE post_id = ?', (post_id,))
-        conn.commit()
-        if row and row['image']:
-            remove_post_image(row['image'])
-    return cur.rowcount > 0
+    return cur.rowcount
+
+
+def delete_posts(post_ids):
+    """批量删除帖子：同一事务内删除主帖并级联清理评论、举报，提交后再删配图文件。
+
+    单条与批量删除共用此逻辑，保证清理路径唯一。返回实际删除的帖子数。
+    """
+    ids = [str(pid) for pid in post_ids if pid]
+    if not ids:
+        return 0
+    conn = get_db()
+    placeholders = ','.join('?' for _ in ids)
+    rows = conn.execute(
+        f'SELECT image FROM posts WHERE id IN ({placeholders})', ids).fetchall()
+    images = [r['image'] for r in rows if r['image']]
+    cur = conn.execute(f'DELETE FROM posts WHERE id IN ({placeholders})', ids)
+    count = cur.rowcount
+    conn.execute(f'DELETE FROM comments WHERE post_id IN ({placeholders})', ids)
+    conn.execute(f'DELETE FROM reports WHERE post_id IN ({placeholders})', ids)
+    conn.commit()
+    # 事务提交后再清理磁盘文件，避免事务回滚时文件已被删
+    for url in images:
+        remove_post_image(url)
+    return count
+
+
+def delete_post(post_id):
+    """删除单条帖子（与批量删除共用同一套事务与级联清理逻辑）。"""
+    return delete_posts([post_id]) > 0
 
 
 # ---------- 评论 ----------
@@ -351,6 +382,22 @@ def remove_blocked_ip(ip):
     return cur.rowcount > 0
 
 
+def remove_blocked_ips(ips):
+    """批量解除封禁（单事务）。返回实际删除的数量。"""
+    names = []
+    for ip in ips or []:
+        n = normalize_ip(ip)
+        if n and n not in names:
+            names.append(n)
+    if not names:
+        return 0
+    conn = get_db()
+    placeholders = ','.join('?' for _ in names)
+    cur = conn.execute(f'DELETE FROM blocked_ips WHERE ip IN ({placeholders})', names)
+    conn.commit()
+    return cur.rowcount
+
+
 def get_blocked_ips():
     rows = get_db().execute('SELECT ip FROM blocked_ips ORDER BY ip').fetchall()
     return [r['ip'] for r in rows]
@@ -424,10 +471,11 @@ def get_stats():
     }
 
 
-__all__ = ['create_post', 'get_post', 'list_public', 'list_all', 'set_status', 'set_pinned',
-           'delete_post',
+__all__ = ['create_post', 'get_post', 'list_public', 'list_all', 'set_status', 'set_status_many',
+           'set_pinned', 'delete_post', 'delete_posts',
            'list_comments', 'create_comment', 'delete_comment', 'list_all_comments',
            'create_report', 'list_reports', 'resolve_report', 'delete_report', 'open_report_count',
-           'is_blocked', 'add_blocked_ip', 'remove_blocked_ip', 'get_blocked_ips',
+           'is_blocked', 'add_blocked_ip', 'remove_blocked_ip', 'remove_blocked_ips',
+           'get_blocked_ips',
            'get_blocked_words', 'add_blocked_word', 'remove_blocked_word', 'find_blocked_word',
            'get_stats', 'normalize_ip']

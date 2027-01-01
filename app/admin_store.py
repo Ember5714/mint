@@ -1,5 +1,6 @@
 """管理员账号库（多账号 / 角色 / 头像），对应旧实现 adminStore.js。"""
 import re
+import sqlite3
 from datetime import datetime
 
 from . import security
@@ -58,19 +59,22 @@ def create(username, password, role='admin'):
         return {'ok': False, 'message': '用户名不能为空'}
     if not _valid_username(uname):
         return {'ok': False, 'message': '用户名只能包含字母、数字、下划线、中文、点或短横线（2-20 位）'}
-    if get(uname):
-        return {'ok': False, 'message': '该用户名已存在'}
     if not password or len(str(password)) < 6:
         return {'ok': False, 'message': '密码至少 6 位'}
     now = int(datetime.now().timestamp() * 1000)
     conn = get_db()
-    conn.execute(
-        'INSERT INTO admins (username, password_hash, role, avatar, created_at, updated_at, session_version) '
-        'VALUES (?, ?, ?, ?, ?, ?, 0)',
-        (uname, security.hash_password(str(password)), 'super' if role == 'super' else 'admin',
-         '', now, now),
-    )
-    conn.commit()
+    # 不再先查后插：用户名有主键唯一约束，并发下依赖数据库判定并捕获冲突
+    try:
+        conn.execute(
+            'INSERT INTO admins (username, password_hash, role, avatar, created_at, updated_at, session_version) '
+            'VALUES (?, ?, ?, ?, ?, ?, 0)',
+            (uname, security.hash_password(str(password)), 'super' if role == 'super' else 'admin',
+             '', now, now),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return {'ok': False, 'message': '该用户名已存在'}
     return {'ok': True, 'admin': _sanitize(get(uname))}
 
 

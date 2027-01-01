@@ -41,7 +41,7 @@
 - **会话**：Flask 签名会话 Cookie（HttpOnly / SameSite=Lax）
 - **密码**：bcrypt（与既有数据兼容）
 - **前端**：原生 HTML / CSS / JavaScript（无框架）
-- **测试**：`tests/test_api.py`（隔离临时数据库，76 项用例）
+- **测试**：`tests/test_api.py`（隔离临时数据库，80 项用例）
 
 ---
 
