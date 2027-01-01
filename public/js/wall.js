@@ -19,6 +19,21 @@
   const imagePreview = el('imagePreview');
   const imagePreviewImg = el('imagePreviewImg');
   const imageRemoveBtn = el('imageRemoveBtn');
+  const altchaWidget = form.querySelector('altcha-widget');
+
+  // ---------- ALTCHA 人机验证 ----------
+  function altchaPayload() {
+    const input = form.querySelector('input[name="altcha"]');
+    return input ? input.value : '';
+  }
+
+  function resetAltcha() {
+    if (!altchaWidget) return;
+    try {
+      altchaWidget.reset();
+      if (altchaWidget.verify) altchaWidget.verify();
+    } catch (e) { /* 忽略重置异常 */ }
+  }
 
   let currentPage = 1;
   let currentQuery = '';
@@ -271,6 +286,12 @@
       send.textContent = '发送';
       form.appendChild(input);
       form.appendChild(send);
+      const commentWidget = document.createElement('altcha-widget');
+      commentWidget.setAttribute('challenge', '/api/altcha/challenge');
+      commentWidget.setAttribute('name', 'altcha');
+      commentWidget.setAttribute('language', 'zh-cn');
+      commentWidget.setAttribute('auto', 'onload');
+      form.appendChild(commentWidget);
       const hint = document.createElement('span');
       hint.className = 'comment-hint';
       box.appendChild(form);
@@ -281,16 +302,29 @@
         e.preventDefault();
         const content = input.value.trim();
         if (!content) { hint.textContent = '评论不能为空'; return; }
+        const altchaInput = form.querySelector('input[name="altcha"]');
+        const altcha = altchaInput ? altchaInput.value : '';
+        if (!altcha) {
+          hint.textContent = '请先完成人机验证';
+          if (commentWidget.verify) commentWidget.verify();
+          return;
+        }
         send.disabled = true;
         try {
           const r = await fetch(`/api/posts/${postId}/comments`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content })
+            body: JSON.stringify({ content, altcha })
           });
           const d = await r.json();
           if (!d.ok) {
             hint.textContent = d.message || '评论失败';
+            if ((d.message || '').includes('人机验证')) {
+              try {
+                commentWidget.reset();
+                if (commentWidget.verify) commentWidget.verify();
+              } catch (resetErr) { /* 忽略重置异常 */ }
+            }
             if (d.retryAfterMs) {
               if (cooldown) clearTimeout(cooldown);
               cooldown = setTimeout(() => {
@@ -516,15 +550,24 @@
         hint.textContent = '请填写内容或添加图片';
         return;
       }
+      const altcha = altchaPayload();
+      if (!altcha) {
+        hint.classList.remove('ok');
+        hint.textContent = '请先完成人机验证';
+        if (altchaWidget && altchaWidget.verify) altchaWidget.verify();
+        return;
+      }
       submitBtn.disabled = true;
       const res = await fetch('/api/posts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, agreed: true, image: pendingImage || undefined })
+        body: JSON.stringify({ content, agreed: true, image: pendingImage || undefined, altcha })
       });
       const data = await res.json();
       if (!data.ok) {
+        hint.classList.remove('ok');
         hint.textContent = data.message || '发布失败';
+        if ((data.message || '').includes('人机验证')) resetAltcha();
         if (data.retryAfterMs) lockSubmit(data.retryAfterMs);
         else submitBtn.disabled = false;
         return;
@@ -534,6 +577,7 @@
       contentInput.value = '';
       counter.textContent = '0 / 500';
       clearImage();
+      resetAltcha();
       if (currentQuery) {
         currentQuery = '';
         searchInput.value = '';

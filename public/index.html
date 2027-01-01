@@ -44,6 +44,9 @@
           <img id="imagePreviewImg" alt="图片预览" />
           <button type="button" class="image-remove" id="imageRemoveBtn" title="移除图片">×</button>
         </div>
+        <div class="altcha-wrap">
+          <altcha-widget challenge="/api/altcha/challenge" name="altcha" language="zh-cn" auto="onload"></altcha-widget>
+        </div>
         <p class="agree-tip">投稿即表示你已阅读并同意 <a href="#" id="openAgree">《用户协议》</a></p>
       </form>
     </section>
@@ -136,6 +139,8 @@
     </div>
   </div>
 
+  <script src="/js/vendor/altcha.min.js"></script>
+  <script src="/js/vendor/altcha.zh-cn.js"></script>
   <script src="/js/wall.js"></script>
 </body>
 </html>

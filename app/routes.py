@@ -2,10 +2,12 @@
 import base64
 import os
 import re
+import time
 import uuid
 from functools import wraps
 
-from flask import Blueprint, current_app, g, jsonify, request, session, send_from_directory
+import altcha as altcha_lib
+from flask import Blueprint, current_app, g, jsonify, make_response, request, session, send_from_directory
 from werkzeug.exceptions import NotFound
 
 from . import admin_store as admins
@@ -68,6 +70,43 @@ def _save_post_image(image_src):
     with open(os.path.join(config.post_image_dir, filename), 'wb') as f:
         f.write(buf)
     return f'/post-images/{filename}', None
+
+
+def _altcha_challenge():
+    """生成一个新的 ALTCHA 工作量证明挑战（HMAC 签名，服务端无状态）。"""
+    ch = altcha_lib.create_challenge(
+        'PBKDF2/SHA-256',
+        config.altcha_cost,
+        expires_at=int(time.time()) + config.altcha_max_age_seconds,
+        hmac_secret=config.altcha_hmac_key,
+        hmac_key_secret=config.altcha_hmac_key,
+    )
+    return ch.to_dict()
+
+
+def _altcha_error(payload):
+    """校验前端提交的 ALTCHA payload，失败返回可直接 return 的 400 响应。"""
+    ok = False
+    if isinstance(payload, str) and payload:
+        try:
+            res = altcha_lib.verify_solution(
+                payload,
+                hmac_secret=config.altcha_hmac_key,
+                hmac_key_secret=config.altcha_hmac_key,
+            )
+            ok = bool(res.verified)
+        except (ValueError, TypeError, KeyError):
+            ok = False
+    if ok:
+        return None
+    return jsonify({'ok': False, 'message': '人机验证未通过，请重新验证后再试'}), 400
+
+
+@bp.get('/api/altcha/challenge')
+def api_altcha_challenge():
+    resp = make_response(jsonify(_altcha_challenge()))
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 def _blocked_content_error(content):
@@ -186,6 +225,10 @@ def api_post():
         return jsonify({'ok': False, 'message': blocked['message'],
                         'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
 
+    altcha_err = _altcha_error(body.get('altcha'))
+    if altcha_err:
+        return altcha_err
+
     content = str(body.get('content') or '').strip()[:config.content_max_len]
     image_src = body.get('image') or ''
     if not content and not image_src:
@@ -228,6 +271,9 @@ def api_comment(post_id):
     if not blocked['ok']:
         return jsonify({'ok': False, 'message': blocked['message'],
                         'retryAfterMs': blocked.get('retryAfterMs', 0)}), 429
+    altcha_err = _altcha_error(body.get('altcha'))
+    if altcha_err:
+        return altcha_err
     if not store.get_post(post_id):
         return jsonify({'ok': False, 'message': '帖子不存在'}), 404
     content = str(body.get('content') or '').strip()[:config.content_max_len]
@@ -276,6 +322,9 @@ def api_login():
     if not gate['ok']:
         return jsonify({'ok': False, 'message': '登录尝试次数过多，请稍后再试',
                         'retryAfterMs': gate['retryAfterMs']}), 429
+    altcha_err = _altcha_error(body.get('altcha'))
+    if altcha_err:
+        return altcha_err
     admin = admins.verify(u, p)
     if not admin:
         limiter.login_limiter.fail(ip)

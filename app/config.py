@@ -104,6 +104,11 @@ class Config:
     # 会话有效期（小时）
     session_lifetime_hours = int(os.getenv('SESSION_LIFETIME_HOURS', '12'))
 
+    # ALTCHA 人机验证（工作量证明）：密钥缺省复用会话密钥；cost 为 PBKDF2 迭代次数
+    altcha_hmac_key = os.getenv('ALTCHA_HMAC_KEY') or session_secret
+    altcha_cost = _int_env('ALTCHA_COST', 10000)
+    altcha_max_age_seconds = _int_env('ALTCHA_MAX_AGE_SECONDS', 600)
+
     # 头像大小上限与上传体积上限
     avatar_max_bytes = 2 * 1024 * 1024
     max_content_length = 4 * 1024 * 1024

@@ -474,3 +474,9 @@ a:hover { text-decoration: underline; }
 
 /* ---------- 管理端：屏蔽词 ---------- */
 .admin-word { font-size: 14px; color: var(--ink); word-break: break-word; }
+
+/* ---------- ALTCHA 人机验证 ---------- */
+.altcha-wrap { margin: 12px 0 4px; }
+altcha-widget { display: block; max-width: 100%; }
+.comment-form { flex-wrap: wrap; }
+.comment-form altcha-widget { flex: 0 0 100%; margin-top: 6px; }

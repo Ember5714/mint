@@ -23,6 +23,9 @@
         <span class="field-label">密码</span>
         <input type="password" id="loginPass" autocomplete="current-password" placeholder="请输入密码" />
       </label>
+      <div class="altcha-wrap">
+        <altcha-widget challenge="/api/altcha/challenge" name="altcha" language="zh-cn" auto="onload"></altcha-widget>
+      </div>
       <span class="form-error" id="loginError"></span>
       <button type="submit" class="btn btn-primary btn-block" id="loginBtn">登 录</button>
     </form>
@@ -30,6 +33,8 @@
       <a href="/">← 返回前台</a>
     </div>
   </div>
+  <script src="/js/vendor/altcha.min.js"></script>
+  <script src="/js/vendor/altcha.zh-cn.js"></script>
   <script src="/js/login.js"></script>
 </body>
 </html>

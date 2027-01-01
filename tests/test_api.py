@@ -17,6 +17,17 @@ os.environ.setdefault('SESSION_SECRET', 'test-only-session-secret')
 
 from app import create_app
 
+import altcha as altcha_lib
+
+# 生成一个测试用 ALTCHA payload（与 app 使用同一 SESSION_SECRET 作为 HMAC 密钥）
+_altcha_ch = altcha_lib.create_challenge(
+    'PBKDF2/SHA-256', 1000,
+    hmac_secret=os.environ['SESSION_SECRET'],
+    hmac_key_secret=os.environ['SESSION_SECRET'],
+)
+_altcha_sol = altcha_lib.solve_challenge(_altcha_ch)
+ALTCHA = altcha_lib.Payload(challenge=_altcha_ch, solution=_altcha_sol).to_base64()
+
 app = create_app()
 c = app.test_client()
 PASS = []
@@ -43,10 +54,10 @@ def hdr(resp):
 r0 = c.post('/api/posts', json={'content': '未同意协议'})
 check('未同意协议 400', r0.status_code == 400 and '协议' in body(r0)['message'],
       json.dumps(body(r0), ensure_ascii=False))
-r = c.post('/api/posts', json={'content': '你好，匿名测试帖', 'agreed': True})
+r = c.post('/api/posts', json={'content': '你好，匿名测试帖', 'agreed': True, 'altcha': ALTCHA})
 d = body(r)
 check('匿名发帖 201', r.status_code == 201 and d.get('ok') is True and d['post']['content'] == '你好，匿名测试帖', json.dumps(d, ensure_ascii=False))
-r2 = c.post('/api/posts', json={'content': '第二条，应被限流', 'agreed': True})
+r2 = c.post('/api/posts', json={'content': '第二条，应被限流', 'agreed': True, 'altcha': ALTCHA})
 check('限流 429', r2.status_code == 429 and '发得太快' in body(r2)['message'], json.dumps(body(r2), ensure_ascii=False))
 
 # 2. 前台列表
@@ -66,10 +77,10 @@ r = c.get('/api/admin/posts')
 check('未登录 401', r.status_code == 401)
 
 # 5. 登录（复用现有 bcrypt 库）
-r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123'})
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123', 'altcha': ALTCHA})
 d = body(r)
 check('登录 admin', r.status_code == 200 and d['ok'] and d['role'] == 'super')
-r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'})
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong', 'altcha': ALTCHA})
 check('错误密码 401', r.status_code == 401)
 
 # 6. me
@@ -116,7 +127,7 @@ r = c.get('/api/admin/ips')
 check('IP 列表含打码', any(i['ip'] == '203.0.113.9' and i['ipMasked'] == '203.0.*.*' for i in body(r)['ips']), json.dumps(body(r), ensure_ascii=False))
 # 被封禁 IP 发帖被拒
 c2 = app.test_client()
-r = c2.post('/api/posts', json={'content': '来自被封IP', 'agreed': True}, environ_overrides={'REMOTE_ADDR': '203.0.113.9'})
+r = c2.post('/api/posts', json={'content': '来自被封IP', 'agreed': True, 'altcha': ALTCHA}, environ_overrides={'REMOTE_ADDR': '203.0.113.9'})
 check('被封IP发帖被拒', r.status_code == 429)
 
 # 12. 批量解除（计数=去重后 IP 数量，与旧实现一致）
@@ -133,7 +144,7 @@ r = c.post('/api/admin/users', json={'username': 'op1', 'password': 'pass123'})
 check('新增管理员 201', r.status_code == 201 and body(r)['user']['role'] == 'admin')
 # 新管理员登录
 c3 = app.test_client()
-r = c3.post('/api/admin/login', json={'username': 'op1', 'password': 'pass123'})
+r = c3.post('/api/admin/login', json={'username': 'op1', 'password': 'pass123', 'altcha': ALTCHA})
 check('新管理员登录', r.status_code == 200)
 # 普通管理员访问 users -> 403
 r = c3.get('/api/admin/users')
@@ -163,7 +174,7 @@ if d.get('ok'):
 
 # 16b. 投稿配图：纯图片投稿、图片可访问、伪造图片被拒、删除帖子同步清理文件
 img_c = app.test_client()
-r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': data_url},
+r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': data_url, 'altcha': ALTCHA},
                environ_base={'REMOTE_ADDR': '10.0.0.21'})
 d = body(r)
 check('纯图片投稿 201', r.status_code == 201 and d['post']['image'].startswith('/post-images/'), json.dumps(d, ensure_ascii=False))
@@ -172,7 +183,7 @@ img_id = d['post']['id'] if r.status_code == 201 else ''
 r = c.get(img_url)
 check('投稿图片可访问', r.status_code == 200)
 bad_url = 'data:image/png;base64,' + base64.b64encode(b'<html>not image</html>').decode()
-r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': bad_url},
+r = img_c.post('/api/posts', json={'content': '', 'agreed': True, 'image': bad_url, 'altcha': ALTCHA},
                environ_base={'REMOTE_ADDR': '10.0.0.22'})
 check('伪造图片被拒 400', r.status_code == 400)
 r = c.delete(f'/api/admin/posts/{img_id}')
@@ -239,16 +250,16 @@ check('屏蔽词列表', '违禁词' in body(r)['words'])
 r = c.post('/api/admin/words', json={'word': '  '})
 check('空屏蔽词被拒 400', r.status_code == 400)
 w_c = app.test_client()
-r = w_c.post('/api/posts', json={'content': '这里包含违禁词哦', 'agreed': True},
+r = w_c.post('/api/posts', json={'content': '这里包含违禁词哦', 'agreed': True, 'altcha': ALTCHA},
              environ_base={'REMOTE_ADDR': '10.0.0.31'})
 check('投稿含屏蔽词被拒 400', r.status_code == 400 and '屏蔽词' in body(r)['message']
       and '违禁词' not in body(r)['message'],
       json.dumps(body(r), ensure_ascii=False))
-r = w_c.post('/api/posts', json={'content': '正常内容测试', 'agreed': True},
+r = w_c.post('/api/posts', json={'content': '正常内容测试', 'agreed': True, 'altcha': ALTCHA},
              environ_base={'REMOTE_ADDR': '10.0.0.31'})
 check('被拒后仍可正常投稿', r.status_code == 201, json.dumps(body(r), ensure_ascii=False))
 target = body(r)['post']['id'] if r.status_code == 201 else ''
-r = w_c.post(f'/api/posts/{target}/comments', json={'content': '评论含违禁词'},
+r = w_c.post(f'/api/posts/{target}/comments', json={'content': '评论含违禁词', 'altcha': ALTCHA},
              environ_base={'REMOTE_ADDR': '10.0.0.31'})
 check('评论含屏蔽词被拒 400', r.status_code == 400 and '屏蔽词' in body(r)['message'],
       json.dumps(body(r), ensure_ascii=False))
@@ -268,6 +279,24 @@ check('删除不存在屏蔽词 404', r.status_code == 404)
 r = c.get('/api/admin/words')
 check('删除后屏蔽词列表为空', body(r)['words'] == [])
 
+# 22. ALTCHA 人机验证：缺失/伪造被拒，challenge 接口可用
+anon = app.test_client()
+r = anon.post('/api/posts', json={'content': '无验证投稿', 'agreed': True},
+              environ_base={'REMOTE_ADDR': '10.0.0.41'})
+check('缺少人机验证被拒 400', r.status_code == 400 and '人机验证' in (body(r) or {}).get('message', ''),
+      json.dumps(body(r), ensure_ascii=False))
+r = anon.post('/api/posts', json={'content': '伪造验证', 'agreed': True, 'altcha': 'ZmFrZQ=='},
+              environ_base={'REMOTE_ADDR': '10.0.0.42'})
+check('伪造人机验证被拒 400', r.status_code == 400 and '人机验证' in (body(r) or {}).get('message', ''),
+      json.dumps(body(r), ensure_ascii=False))
+r = anon.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123'})
+check('登录缺少人机验证被拒 400', r.status_code == 400 and '人机验证' in (body(r) or {}).get('message', ''),
+      json.dumps(body(r), ensure_ascii=False))
+r = anon.get('/api/altcha/challenge')
+d = body(r) or {}
+check('ALTCHA challenge 接口', r.status_code == 200 and 'parameters' in d and 'signature' in d,
+      json.dumps(d, ensure_ascii=False))
+
 # 99. 登出后 401
 r = c.post('/api/admin/logout')
 r = c.get('/api/admin/me')
@@ -278,11 +307,11 @@ from app import rate_limit as _rl
 _rl.login_limiter.reset('10.0.0.9')
 codes = []
 for _ in range(6):
-    r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+    r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong', 'altcha': ALTCHA},
                environ_base={'REMOTE_ADDR': '10.0.0.9'})
     codes.append(r.status_code)
 check('登录失败 5 次后锁定 429', codes[:5] == [401] * 5 and codes[5] == 429, str(codes))
-r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123'},
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'admin123', 'altcha': ALTCHA},
            environ_base={'REMOTE_ADDR': '10.0.0.9'})
 check('锁定期间正确口令也被拒 429', r.status_code == 429, str(r.status_code))
 _rl.login_limiter.reset('10.0.0.9')
@@ -290,10 +319,10 @@ _rl.login_limiter.reset('10.0.0.9')
 # 101. 直连后端时伪造 X-Forwarded-For 不被采信（限流按真实对端 IP 计）
 _rl.login_limiter.reset('10.0.0.7')
 for i in range(5):
-    c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+    c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong', 'altcha': ALTCHA},
            environ_base={'REMOTE_ADDR': '10.0.0.7'},
            headers={'X-Forwarded-For': f'1.1.1.{i}'})
-r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong'},
+r = c.post('/api/admin/login', json={'username': 'admin', 'password': 'wrong', 'altcha': ALTCHA},
            environ_base={'REMOTE_ADDR': '10.0.0.7'},
            headers={'X-Forwarded-For': '1.1.1.99'})
 check('伪造 XFF 无法绕过限流', r.status_code == 429, str(r.status_code))

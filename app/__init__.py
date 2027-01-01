@@ -79,7 +79,8 @@ def _install_security_headers(app):
         response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; img-src 'self' data:; "
-            "style-src 'self' 'unsafe-inline'; script-src 'self'"
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            "worker-src 'self' blob:"
         )
         response.headers['Permissions-Policy'] = (
             'camera=(), microphone=(), geolocation=(), payment=(), usb=()')

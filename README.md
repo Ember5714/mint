@@ -12,6 +12,7 @@
 - **IP 限流**：同一 IP 短时间内发帖受限（默认 60s 内 1 条、每日 10 条），避免刷屏。
 - **IP 封禁**：管理员可将恶意 IP 加入黑名单，禁言后无法再发帖。
 - **屏蔽词**：管理员可在后台维护屏蔽词列表，投稿或评论内容包含屏蔽词时会被拒绝提交（不区分大小写）。
+- **人机验证**：匿名投稿、评论与管理后台登录均接入 [ALTCHA](https://altcha.org/) 工作量证明验证（前端脚本自托管、无第三方依赖），未通过验证的请求会被拒绝。
 - **管理后台**：
   - 帖子列表（全部 / 已显示 / 待审核 / 已隐藏）筛选
   - 审核：通过 / 隐藏 / 恢复显示
@@ -40,7 +41,7 @@
 - **会话**：Flask 签名会话 Cookie（HttpOnly / SameSite=Lax）
 - **密码**：bcrypt（与既有数据兼容）
 - **前端**：原生 HTML / CSS / JavaScript（无框架）
-- **测试**：`tests/test_api.py`（隔离临时数据库，46 项用例）
+- **测试**：`tests/test_api.py`（隔离临时数据库，76 项用例）
 
 ---
 
@@ -231,11 +232,12 @@ PORT=8080 MODERATION=true .venv/bin/python server.py
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | `GET` | `/api/posts` | 否 | 前台分页浏览（只返回已显示，附评论数） |
-| `POST` | `/api/posts` | 否（限流） | 匿名发帖（须携带 `agreed: true`） |
+| `POST` | `/api/posts` | 否（限流 + ALTCHA） | 匿名发帖（须携带 `agreed: true` 与 `altcha`） |
+| `GET` | `/api/altcha/challenge` | 否 | 获取 ALTCHA 人机验证挑战 |
 | `GET` | `/api/posts/:id/comments` | 否 | 某帖的评论列表 |
-| `POST` | `/api/posts/:id/comments` | 否（限流） | 匿名评论 |
+| `POST` | `/api/posts/:id/comments` | 否（限流 + ALTCHA） | 匿名评论（须携带 `altcha`） |
 | `POST` | `/api/posts/:id/report` | 否（限流） | 举报帖子（同 IP 每帖仅一次） |
-| `POST` | `/api/admin/login` | 否 | 管理员登录 |
+| `POST` | `/api/admin/login` | 否（ALTCHA） | 管理员登录（须携带 `altcha`） |
 | `POST` | `/api/admin/logout` | 是 | 退出登录 |
 | `GET` | `/api/admin/me` | 是 | 当前登录态（含 role / 头像 / 是否超管） |
 | `GET` | `/api/admin/users` | 超管 | 管理员列表 |
