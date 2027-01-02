@@ -187,26 +187,32 @@
 
   let mjEffectPlaying = false;
   let mjAnimIndex = 0;
-  // 抖音原版「蜘蛛侠 MJ」彩蛋动画（透明背景 WebP，两段交替播放）
+  // 抖音原版「蜘蛛侠 MJ」彩蛋素材：两段动画（透明 WebP）+ 对应原版音效（m4a）交替播放
   const MJ_ANIM_SOURCES = ['/img/mj-spider-1.webp', '/img/mj-spider-2.webp'];
+  const MJ_AUDIO_SOURCES = ['/audio/mj-drop.m4a', '/audio/mj-swing.m4a'];
   MJ_ANIM_SOURCES.forEach(src => { const img = new Image(); img.src = src; });
 
-  // 触发一次原版彩蛋动画：吊丝出场 / 荡秋千送爱心，各约 3 秒，同一时间只播一个
+  // 触发一次原版彩蛋动画与音效：吊丝出场 / 荡秋千送爱心，各约 3 秒，同一时间只播一个
   function playMJEffect() {
     if (mjEffectPlaying) return;
     mjEffectPlaying = true;
+    const idx = mjAnimIndex % MJ_ANIM_SOURCES.length;
+    mjAnimIndex += 1;
     const overlay = document.createElement('div');
     overlay.className = 'mj-effect';
     overlay.setAttribute('aria-hidden', 'true');
     const anim = document.createElement('img');
     anim.className = 'mj-anim';
     anim.alt = '';
-    anim.src = MJ_ANIM_SOURCES[mjAnimIndex % MJ_ANIM_SOURCES.length];
-    mjAnimIndex += 1;
+    anim.src = MJ_ANIM_SOURCES[idx];
     overlay.appendChild(anim);
     document.body.appendChild(overlay);
+    // 同步播放对应的原版音效；被浏览器自动播放策略拦截时静默忽略
+    const audio = new Audio(MJ_AUDIO_SOURCES[idx]);
+    audio.play().catch(() => {});
     setTimeout(() => {
       overlay.remove();
+      try { audio.pause(); } catch (e) { /* 忽略 */ }
       mjEffectPlaying = false;
     }, 3000);
   }
@@ -284,7 +290,6 @@
     }
 
     const safe = animate67(highlightMJ(escapeHtml(p.content)));
-    if (MJ_RE.test(p.content)) playMJEffect();
     const imageHtml = p.image
       ? `<div class="post-image-wrap"><img class="post-image" src="${escapeHtml(p.image)}" alt="投稿图片" loading="lazy"></div>`
       : '';
@@ -354,7 +359,6 @@
         });
       }
       box.appendChild(list);
-      if (data.comments.some(c => MJ_RE.test(c.content))) playMJEffect();
 
       const form = document.createElement('form');
       form.className = 'comment-form';
@@ -421,6 +425,8 @@
           input.value = '';
           hint.textContent = '';
           send.disabled = false;
+          // 仅在自己发出含 mj 的评论时播放特效，浏览他人内容不触发
+          if (MJ_RE.test(content)) playMJEffect();
           await renderComments(postId, commentBtn, box);
           commentBtn.textContent = `评论 ${data.comments.length + 1}`;
         } catch (err) {
@@ -664,6 +670,8 @@
       counter.textContent = '0 / 500';
       clearImage();
       resetAltcha();
+      // 仅在自己发出含 mj 的投稿时播放特效，浏览他人内容不触发
+      if (MJ_RE.test(content)) playMJEffect();
       if (currentQuery) {
         currentQuery = '';
         searchInput.value = '';
