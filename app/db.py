@@ -23,7 +23,12 @@ CREATE TABLE IF NOT EXISTS posts (
   author_role      TEXT,
   author_avatar    TEXT,
   image            TEXT NOT NULL DEFAULT '',
-  short_id         TEXT NOT NULL DEFAULT ''
+  short_id         TEXT NOT NULL DEFAULT '',
+  section          TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sections (
+  name       TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
 CREATE TABLE IF NOT EXISTS blocked_ips (
@@ -84,6 +89,7 @@ def ensure_schema():
         conn.executescript(_SCHEMA)
         _ensure_pinned_column(conn)
         _ensure_image_column(conn)
+        _ensure_section_column(conn)
         _ensure_session_version_column(conn)
         _ensure_short_id_column(conn)
         # 墙索引依赖 pinned 列，需在补列之后创建
@@ -110,6 +116,14 @@ def _ensure_image_column(conn):
     if 'image' not in cols:
         conn.execute("ALTER TABLE posts ADD COLUMN image TEXT NOT NULL DEFAULT ''")
         print('[db] 已在 posts 表新增 image 列（帖子配图）')
+
+
+def _ensure_section_column(conn):
+    """老库升级：posts 表补 section 列（帖子所属分区名，空串表示未分区）。"""
+    cols = {r['name'] for r in conn.execute('PRAGMA table_info(posts)').fetchall()}
+    if 'section' not in cols:
+        conn.execute("ALTER TABLE posts ADD COLUMN section TEXT NOT NULL DEFAULT ''")
+        print('[db] 已在 posts 表新增 section 列（帖子分区）')
 
 
 def _ensure_session_version_column(conn):

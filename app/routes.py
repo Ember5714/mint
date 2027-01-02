@@ -208,9 +208,16 @@ def api_posts():
     page = int_arg('page', 1)
     page_size = int_arg('pageSize', 20, 1, 50)
     q = request.args.get('q') or ''
-    data = store.list_public(page, page_size, q=q)
+    section = request.args.get('section') or ''
+    data = store.list_public(page, page_size, q=q, section=section)
     data['rows'] = [_post_created(r) for r in data['rows']]
     return jsonify({'ok': True, **data})
+
+
+@bp.get('/api/sections')
+def api_public_sections():
+    """公开的分区列表（前台投稿下拉与分区筛选使用）。"""
+    return jsonify({'ok': True, 'sections': store.get_sections()})
 
 
 @bp.post('/api/posts')
@@ -240,12 +247,16 @@ def api_post():
         if blocked_err:
             return blocked_err
 
+        section = str(body.get('section') or '').strip()
+        if section and not store.section_exists(section):
+            return jsonify({'ok': False, 'message': '所选分区不存在'}), 400
+
         image_url, image_err = _save_post_image(image_src)
         if image_err:
             return image_err
 
         try:
-            post = store.create_post(content, ip, image=image_url)
+            post = store.create_post(content, ip, image=image_url, section=section)
         except Exception:
             # 入库失败时清理已落盘的图片，避免留孤儿文件
             if image_url:
@@ -436,13 +447,16 @@ def api_real_post():
     blocked_err = _blocked_content_error(content)
     if blocked_err:
         return blocked_err
+    section = str(body.get('section') or '').strip()
+    if section and not store.section_exists(section):
+        return jsonify({'ok': False, 'message': '所选分区不存在'}), 400
     image_url, image_err = _save_post_image(image_src)
     if image_err:
         return image_err
     try:
         post = store.create_post(content, get_client_ip(), {
             'username': me['username'], 'role': me['role'], 'avatar': me['avatar'] or ''},
-            image=image_url)
+            image=image_url, section=section)
     except Exception:
         # 入库失败时清理已落盘的图片，避免留孤儿文件
         if image_url:
@@ -680,6 +694,36 @@ def api_word_remove():
     word = str((get_body() or {}).get('word') or '').strip()
     if not word or not store.remove_blocked_word(word):
         return jsonify({'ok': False, 'message': '屏蔽词不存在'}), 404
+    return jsonify({'ok': True})
+
+
+# ---------- 分区 ----------
+
+@bp.get('/api/admin/sections')
+@require_auth
+def api_admin_sections():
+    return jsonify({'ok': True, 'sections': store.get_sections()})
+
+
+@bp.post('/api/admin/sections')
+@require_auth
+def api_admin_section_add():
+    name = str((get_body() or {}).get('name') or '').strip()
+    if not name:
+        return jsonify({'ok': False, 'message': '分区名称不能为空'}), 400
+    if len(name) > 20:
+        return jsonify({'ok': False, 'message': '分区名称最长 20 个字符'}), 400
+    if not store.add_section(name):
+        return jsonify({'ok': False, 'message': '该分区已存在'}), 400
+    return jsonify({'ok': True, 'name': name})
+
+
+@bp.post('/api/admin/sections/remove')
+@require_auth
+def api_admin_section_remove():
+    name = str((get_body() or {}).get('name') or '').strip()
+    if not name or not store.remove_section(name):
+        return jsonify({'ok': False, 'message': '分区不存在'}), 404
     return jsonify({'ok': True})
 
 

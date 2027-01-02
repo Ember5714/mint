@@ -94,6 +94,7 @@
       if (currentTab.name === 'reports') loadReports(1);
       if (currentTab.name === 'ips') loadIps();
       if (currentTab.name === 'words') loadWords();
+      if (currentTab.name === 'sections' || currentTab.name === 'real') loadSectionsAdmin();
       if (currentTab.name === 'stats') loadStats();
       if (currentTab.name === 'profile') initProfile();
       if (currentTab.name === 'users') loadUsers();
@@ -419,6 +420,63 @@
     });
   }
 
+  // ---------- 分区 ----------
+  $('sectionForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('sectionInput').value.trim();
+    if (!name) return toast('请输入分区名称', true);
+    const r = await api('/api/admin/sections', 'POST', { name });
+    if (r.ok) { toast(`已添加分区：${name}`); $('sectionInput').value = ''; loadSectionsAdmin(); }
+    else toast(r.message, true);
+  });
+
+  async function loadSectionsAdmin() {
+    const r = await api('/api/admin/sections', 'GET');
+    if (!r.ok) return;
+    const sections = r.sections || [];
+
+    // 实名投稿的分区下拉
+    const sel = $('realSection');
+    sel.innerHTML = '';
+    if (sections.length) {
+      const opt0 = document.createElement('option');
+      opt0.value = '';
+      opt0.textContent = '不分区';
+      sel.appendChild(opt0);
+      sections.forEach(s => {
+        const o = document.createElement('option');
+        o.value = s;
+        o.textContent = s;
+        sel.appendChild(o);
+      });
+      $('realSectionPick').hidden = false;
+    } else {
+      $('realSectionPick').hidden = true;
+    }
+
+    // 分区管理列表
+    const listEl = $('sectionList');
+    if (!sections.length) {
+      listEl.innerHTML = '<p class="empty">暂无分区</p>';
+      return;
+    }
+    listEl.innerHTML = '';
+    sections.forEach(name => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'admin-row inline-row';
+      rowEl.innerHTML = `
+        <span class="admin-word">${esc(name)}</span>
+        <button class="btn btn-sm">删除</button>
+      `;
+      rowEl.querySelector('button').addEventListener('click', async () => {
+        if (!confirm(`确定删除分区「${name}」吗？该分区下的帖子会变为未分区（帖子保留）。`)) return;
+        const dr = await api('/api/admin/sections/remove', 'POST', { name });
+        if (dr.ok) { toast('已删除分区'); loadSectionsAdmin(); } else toast(dr.message, true);
+      });
+      listEl.appendChild(rowEl);
+    });
+  }
+
   // ---------- 统计 ----------
   async function loadStats() {
     const grid = $('statGrid');
@@ -669,7 +727,10 @@
     if (!c && !realImage) return $('realHint').textContent = '请填写内容或添加图片';
     $('realHint').textContent = '';
     $('realSubmit').disabled = true;
-    const r = await api('/api/admin/post', 'POST', { content: c, image: realImage || undefined });
+    const r = await api('/api/admin/post', 'POST', {
+      content: c, image: realImage || undefined,
+      section: $('realSection').value || undefined
+    });
     $('realSubmit').disabled = false;
     if (r.ok) {
       toast('实名投稿成功');

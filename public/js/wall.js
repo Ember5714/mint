@@ -20,6 +20,7 @@
   const imagePreviewImg = el('imagePreviewImg');
   const imageRemoveBtn = el('imageRemoveBtn');
   const altchaWidget = form.querySelector('altcha-widget');
+  const sectionTabs = el('sectionTabs');
 
   // ---------- ALTCHA 人机验证 ----------
   function altchaPayload() {
@@ -37,7 +38,41 @@
 
   let currentPage = 1;
   let currentQuery = '';
+  let currentSection = '';
+  let allSections = [];
   const pageSize = 5;
+
+  // ---------- 分区 ----------
+  // 分区条位于投稿框上方：既用于筛选当前浏览的分区，也决定新投稿归属（选「全部」= 不分区）
+  function renderSectionTabs() {
+    sectionTabs.innerHTML = '';
+    if (!allSections.length) return;
+    const mk = (label, value) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'section-btn' + (currentSection === value ? ' active' : '');
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        currentSection = value;
+        renderSectionTabs();
+        loadPosts(1);
+      });
+      sectionTabs.appendChild(b);
+    };
+    mk('全部', '');
+    allSections.forEach(s => mk(s, s));
+  }
+
+  async function loadSections() {
+    try {
+      const res = await fetch('/api/sections');
+      const data = await res.json();
+      if (!data.ok) return;
+      allSections = data.sections || [];
+      if (currentSection && !allSections.includes(currentSection)) currentSection = '';
+      renderSectionTabs();
+    } catch (e) { /* 分区加载失败不影响正常浏览与投稿 */ }
+  }
 
   contentInput.addEventListener('input', () => {
     counter.textContent = `${contentInput.value.length} / 500`;
@@ -218,6 +253,9 @@
     const shortIdHtml = p.shortId
       ? `<span class="post-shortid" title="留言编号（可搜索）">#${escapeHtml(p.shortId)}</span>`
       : '';
+    const sectionHtml = p.section
+      ? `<span class="badge badge-section">${escapeHtml(p.section)}</span>`
+      : '';
     let head;
     if (p.author && p.author.username) {
       const isSuper = p.author.role === 'super';
@@ -230,6 +268,7 @@
           ${avatar}
           <span class="post-author">${escapeHtml(p.author.username)}${badge}</span>
           ${shortIdHtml}
+          ${sectionHtml}
           <span class="post-time">${timeAgo(p.createdAt)}</span>
           ${pin}
         </div>`;
@@ -238,6 +277,7 @@
         <div class="post-head">
           <span class="post-avatar">匿</span>
           ${shortIdHtml}
+          ${sectionHtml}
           <span class="post-time">${timeAgo(p.createdAt)}</span>
           ${pin}
         </div>`;
@@ -453,6 +493,7 @@
     try {
       const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (currentQuery) qs.set('q', currentQuery);
+      if (currentSection) qs.set('section', currentSection);
       const res = await fetch(`/api/posts?${qs.toString()}`);
       const data = await res.json();
       if (!data.ok) throw new Error(data.message || '加载失败');
@@ -460,7 +501,9 @@
       if (!data.rows.length) {
         list.innerHTML = currentQuery
           ? '<p class="empty">没有找到该编号的留言，请检查后重试。</p>'
-          : '<p class="empty">这里还空空的，快来写下第一条留言吧～</p>';
+          : currentSection
+            ? '<p class="empty">该分区还没有留言，快来写下第一条吧～</p>'
+            : '<p class="empty">这里还空空的，快来写下第一条留言吧～</p>';
         pagination.innerHTML = '';
         return;
       }
@@ -603,7 +646,8 @@
       const res = await fetch('/api/posts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, agreed: true, image: pendingImage || undefined, altcha })
+        body: JSON.stringify({ content, agreed: true, image: pendingImage || undefined, altcha,
+          section: currentSection || undefined })
       });
       const data = await res.json();
       if (!data.ok) {
@@ -654,5 +698,6 @@
     doSubmit();
   });
 
+  loadSections();
   loadPosts(1);
 })();

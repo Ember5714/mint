@@ -346,6 +346,46 @@ check('重名管理员被拒 400', r.status_code == 400 and '已存在' in (body
       json.dumps(body(r), ensure_ascii=False))
 c.delete('/api/admin/users/dupuser')
 
+# 26. 分区：管理员增删、前台列表、投稿选分区、按分区筛选、删除分区清空归属
+r = c.post('/api/admin/sections', json={'name': '学习'})
+check('添加分区', r.status_code == 200 and body(r)['ok'], json.dumps(body(r), ensure_ascii=False))
+r = c.post('/api/admin/sections', json={'name': '学习'})
+check('重名分区被拒 400', r.status_code == 400, str(r.status_code))
+r = c.post('/api/admin/sections', json={'name': '  '})
+check('空分区名被拒 400', r.status_code == 400)
+r = c.post('/api/admin/sections', json={'name': '生活'})
+check('添加第二个分区', r.status_code == 200)
+r = c.get('/api/admin/sections')
+check('分区列表', set(body(r)['sections']) == {'学习', '生活'}, json.dumps(body(r), ensure_ascii=False))
+r = anon.get('/api/sections')
+check('前台分区列表', r.status_code == 200 and set(body(r)['sections']) == {'学习', '生活'})
+_sec = app.test_client()
+r = _sec.post('/api/posts', json={'content': '分区帖子Q', 'agreed': True, 'altcha': ALTCHA, 'section': '学习'},
+              environ_base={'REMOTE_ADDR': '10.0.0.61'})
+check('带分区投稿 201', r.status_code == 201 and body(r)['post']['section'] == '学习',
+      json.dumps(body(r), ensure_ascii=False))
+r = _sec.post('/api/posts', json={'content': '分区帖子W', 'agreed': True, 'altcha': ALTCHA, 'section': '生活'},
+              environ_base={'REMOTE_ADDR': '10.0.0.62'})
+check('第二分区投稿 201', r.status_code == 201 and body(r)['post']['section'] == '生活',
+      json.dumps(body(r), ensure_ascii=False))
+r = _sec.post('/api/posts', json={'content': '不存在的分区', 'agreed': True, 'altcha': ALTCHA, 'section': '不存在'},
+              environ_base={'REMOTE_ADDR': '10.0.0.63'})
+check('不存在的分区被拒 400', r.status_code == 400, str(r.status_code))
+r = c.get('/api/posts?page=1&pageSize=50&section=学习')
+_rows = body(r)['rows']
+check('按分区筛选', r.status_code == 200 and _rows and all(x['section'] == '学习' for x in _rows),
+      json.dumps([x.get('section') for x in _rows], ensure_ascii=False))
+r = c.post('/api/admin/sections/remove', json={'name': '学习'})
+check('删除分区', r.status_code == 200 and body(r)['ok'])
+r = c.get('/api/posts?page=1&pageSize=50&section=学习')
+check('删除分区后筛选为空', body(r)['total'] == 0)
+r = c.get('/api/posts?page=1&pageSize=50')
+_learn = [x for x in body(r)['rows'] if x['content'] == '分区帖子Q']
+check('删除分区后帖子保留且归属清空', len(_learn) == 1 and _learn[0]['section'] == '',
+      json.dumps(_learn, ensure_ascii=False))
+r = c.post('/api/admin/sections/remove', json={'name': '不存在分区'})
+check('删除不存在分区 404', r.status_code == 404)
+
 # 99. 登出后 401
 r = c.post('/api/admin/logout')
 r = c.get('/api/admin/me')

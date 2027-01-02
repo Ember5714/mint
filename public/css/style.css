@@ -519,3 +519,20 @@ altcha-widget { display: block; max-width: 100%; }
   from { opacity: 0; transform: translate(-50%, -50%) scale(.88); }
   to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
+
+/* ---------- 分区 ---------- */
+.section-pick { margin-bottom: 14px; }
+.section-pick select {
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+  font-size: 14px; font-family: inherit; color: var(--ink); background: var(--card);
+}
+.section-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.section-tabs:empty { display: none; }
+.section-btn {
+  border: 1px solid var(--line); background: var(--card); color: var(--muted);
+  padding: 5px 14px; border-radius: 99px; font-size: 13px; cursor: pointer;
+}
+.section-btn:hover { border-color: var(--primary); color: var(--primary-dark); }
+.section-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+.badge-section { background: #e6f3ff; color: #1565c0; }
+[data-theme="dark"] .badge-section { background: rgba(88, 160, 255, .18); color: #8ec5ff; }

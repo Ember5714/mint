@@ -35,6 +35,7 @@
     <button class="tab-btn" data-tab="reports">举报管理</button>
     <button class="tab-btn" data-tab="ips">IP 封禁</button>
     <button class="tab-btn" data-tab="words">屏蔽词</button>
+    <button class="tab-btn" data-tab="sections">分区</button>
     <button class="tab-btn" data-tab="stats">站点统计</button>
     <button class="tab-btn" data-tab="real">实名投稿</button>
     <button class="tab-btn" data-tab="profile">我的账号</button>
@@ -102,6 +103,18 @@
       <div id="wordList" class="admin-list"></div>
     </section>
 
+    <!-- 分区 -->
+    <section id="tab-sections" class="tab-panel">
+      <div class="panel-bar">
+        <form id="sectionForm" class="inline-form">
+          <input type="text" id="sectionInput" placeholder="输入分区名称，如：学习" maxlength="20" />
+          <button type="submit" class="btn btn-primary btn-sm">添加分区</button>
+        </form>
+      </div>
+      <p class="panel-hint">设置后，前台投稿可选择分区并可按分区筛选留言；删除分区不会删除帖子，只清空其分区归属。</p>
+      <div id="sectionList" class="admin-list"></div>
+    </section>
+
     <!-- 统计 -->
     <section id="tab-stats" class="tab-panel">
       <div class="stat-grid" id="statGrid"></div>
@@ -116,6 +129,10 @@
           <textarea id="realContent" maxlength="500" rows="4" placeholder="以你的身份说点什么……"></textarea>
           <span class="counter" id="realCounter">0 / 500</span>
         </label>
+        <div class="section-pick" id="realSectionPick" hidden>
+          <span class="field-label">分区</span>
+          <select id="realSection"></select>
+        </div>
         <div class="composer-actions">
           <button type="submit" class="btn btn-primary" id="realSubmit">实名发布</button>
           <button type="button" class="btn btn-upload" id="realPickImage">添加图片</button>

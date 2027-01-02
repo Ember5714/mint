@@ -21,6 +21,7 @@ def _row_to_post(row):
         'status': row['status'],
         'pinned': bool(row['pinned']),
         'image': row['image'] or '',
+        'section': row['section'] or '',
         'createdAt': row['created_at'],
     }
     if row['author_username']:
@@ -36,7 +37,7 @@ def _public_shape(p):
     """前台可见结构：剥离 IP，仅业务字段 + 可选的作者信息。"""
     base = {'id': p['id'], 'shortId': p.get('shortId') or '', 'content': p['content'],
             'status': p['status'], 'pinned': p['pinned'], 'image': p.get('image') or '',
-            'createdAt': p['createdAt']}
+            'section': p.get('section') or '', 'createdAt': p['createdAt']}
     if p.get('author') and p['author'].get('username'):
         base['author'] = p['author']
     return base
@@ -51,7 +52,7 @@ _MS = 1000
 _DAY_MS = 24 * 60 * 60 * _MS
 
 
-def create_post(content, ip, author=None, image=''):
+def create_post(content, ip, author=None, image='', section=''):
     is_real = bool(author and author.get('username'))
     now = int(time.time() * _MS)
     status = 'approved' if is_real else ('pending' if config.moderation else 'approved')
@@ -62,13 +63,13 @@ def create_post(content, ip, author=None, image=''):
         try:
             conn.execute(
                 'INSERT INTO posts (id, short_id, content, ip, status, created_at, '
-                'author_username, author_role, author_avatar, image) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'author_username, author_role, author_avatar, image, section) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (post_id, short_id, str(content or '').strip(), normalize_ip(ip), status, now,
                  author.get('username') if is_real else None,
                  (author or {}).get('role') or 'admin' if is_real else None,
                  (author or {}).get('avatar') or '' if is_real else None,
-                 str(image or '')),
+                 str(image or ''), str(section or '')),
             )
             conn.commit()
             break
@@ -83,15 +84,20 @@ def get_post(post_id):
     return _fetch_post(get_db(), post_id)
 
 
-def list_public(page, page_size, q=None):
+def list_public(page, page_size, q=None, section=None):
     db = get_db()
     q = (q or '').strip().upper()
+    section = (section or '').strip()
+    conds = ["status = 'approved'"]
+    params = []
     if q:
-        where = "status = 'approved' AND short_id LIKE ?"
-        params = (q + '%',)
-    else:
-        where = "status = 'approved'"
-        params = ()
+        conds.append('short_id LIKE ?')
+        params.append(q + '%')
+    if section:
+        conds.append('section = ?')
+        params.append(section)
+    where = ' AND '.join(conds)
+    params = tuple(params)
     total = db.execute(f'SELECT COUNT(*) AS c FROM posts WHERE {where}', params).fetchone()['c']
     total_pages = max(1, math.ceil(total / page_size))
     rows = db.execute(
@@ -443,6 +449,52 @@ def find_blocked_word(content):
     return ''
 
 
+# ---------- 分区 ----------
+
+def get_sections():
+    """全部区块名（按创建顺序）。"""
+    rows = get_db().execute('SELECT name FROM sections ORDER BY created_at, name').fetchall()
+    return [r['name'] for r in rows]
+
+
+def add_section(name):
+    """新增区块；重名时返回 False（依赖主键唯一约束，避免并发先查后插）。"""
+    n = str(name or '').strip()
+    if not n:
+        return False
+    conn = get_db()
+    try:
+        conn.execute('INSERT INTO sections (name, created_at) VALUES (?, ?)',
+                     (n, int(time.time() * _MS)))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
+    return True
+
+
+def section_exists(name):
+    n = str(name or '').strip()
+    if not n:
+        return False
+    return get_db().execute('SELECT 1 FROM sections WHERE name = ?', (n,)).fetchone() is not None
+
+
+def remove_section(name):
+    """删除区块并在同一事务清空该区块帖子的分区归属（帖子保留）。"""
+    n = str(name or '').strip()
+    if not n:
+        return False
+    conn = get_db()
+    cur = conn.execute('DELETE FROM sections WHERE name = ?', (n,))
+    if cur.rowcount == 0:
+        conn.rollback()
+        return False
+    conn.execute("UPDATE posts SET section = '' WHERE section = ?", (n,))
+    conn.commit()
+    return True
+
+
 # ---------- 统计 ----------
 
 def get_stats():
@@ -478,4 +530,5 @@ __all__ = ['create_post', 'get_post', 'list_public', 'list_all', 'set_status', '
            'is_blocked', 'add_blocked_ip', 'remove_blocked_ip', 'remove_blocked_ips',
            'get_blocked_ips',
            'get_blocked_words', 'add_blocked_word', 'remove_blocked_word', 'find_blocked_word',
+           'get_sections', 'add_section', 'remove_section', 'section_exists',
            'get_stats', 'normalize_ip']
